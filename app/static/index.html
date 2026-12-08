@@ -883,7 +883,7 @@
       </div>
       <div class="nav-sep" data-grp="sales"><span>판매 · 출고</span><svg class="chev" width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
       <div class="nav-grp" data-grp="sales">
-      <button data-scr="entship" title="출고 입력 — 완제품 출고(LOT·파렛트)·운송비 (날짜별)">
+      <button data-scr="entship" title="출고 입력 — 완제품 출고(LOT·파렛트·빵상자)·운송비 (날짜별)">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M1.5 5h8v6.5h-8zM9.5 7h3l2 2.5v2h-5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M4 2.2v3.6M2.2 4h3.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
         <em>출고 입력</em>
       </button>
@@ -891,9 +891,9 @@
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M1.5 5.5h8v6h-8zM9.5 7.5h3l2 2.5v1.5h-5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="4" cy="12.5" r="1.2" stroke="currentColor" stroke-width="1.2"/><circle cx="11.5" cy="12.5" r="1.2" stroke="currentColor" stroke-width="1.2"/></svg>
         <em>출고 현황</em>
       </button>
-      <button data-scr="pallet" title="파렛트 관리 — 완제품과 함께 나간 파렛트(AJ·KPP 등)를 거래처별로 기록">
+      <button data-scr="pallet" title="파렛트·빵상자 관리 — 완제품과 함께 나간 파렛트(AJ·KPP 등)·빵상자를 거래처별로 기록">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M2 10.5h12M2 13h12M3 10.5V13M8 10.5V13M13 10.5V13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><rect x="4" y="3.5" width="8" height="7" rx="1" stroke="currentColor" stroke-width="1.3"/></svg>
-        <em>파렛트 관리</em>
+        <em>파렛트·빵상자 관리</em>
       </button>
       <button data-scr="freight" title="운송 현황 — 일일 입력 운송비 기록을 기간별로 조회 (운송회사·도착지별 횟수·비용)">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M1.5 4h8v7h-8zM9.5 6.5h3l2 2.2V11h-5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="4.5" cy="12" r="1.3" stroke="currentColor" stroke-width="1.2"/><circle cx="11.5" cy="12" r="1.3" stroke="currentColor" stroke-width="1.2"/></svg>
@@ -1143,11 +1143,11 @@
         <div id="plKpis" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;"></div>
       </div>
       <div class="card" id="plFormCard">
-        <h2 style="margin:0 0 4px;">🪵 파렛트 출고 입력</h2>
-        <p class="hint" style="margin:0 0 10px;">완제품과 함께 나간 파렛트를 거래처별로 적습니다. 저장하면 그 파렛트(부재료) 재고에서 빠지고, 삭제하면 되돌아갑니다. 파렛트 입고는 일일 입력 > 원부자재 입고에서 하세요. 일일 입력 > 완제품 출고 행의 '파렛트' 칸에 넣어도 여기에 자동으로 기록됩니다. 파렛트 종류는 기준정보 > 부재료에서 '🪵 파렛트'를 체크한 것이 나옵니다.</p>
+        <h2 style="margin:0 0 4px;">🪵📦 파렛트·빵상자 출고 입력</h2>
+        <p class="hint" style="margin:0 0 10px;">완제품과 함께 나간 파렛트·빵상자를 거래처별로 적습니다. 저장하면 그 부재료 재고에서 빠지고, 삭제하면 되돌아갑니다. 입고는 일일 입력 > 원부자재 입고에서 하세요. 출고 입력 > 완제품 출고 행의 '파렛트·빵상자' 칸에 넣어도 여기에 자동으로 기록됩니다. 종류는 기준정보 > 부재료에서 '🪵 파렛트' 또는 '📦 빵상자'를 체크한 것이 나옵니다.</p>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; font-size:13px;">
           <label style="display:flex; flex-direction:column; gap:3px;">날짜 <input type="date" id="plDate" class="inp sm"></label>
-          <label style="display:flex; flex-direction:column; gap:3px;">파렛트 종류 <select id="plType" class="mini-input" style="min-width:200px; text-align:left;"></select></label>
+          <label style="display:flex; flex-direction:column; gap:3px;">종류 <select id="plType" class="mini-input" style="min-width:200px; text-align:left;"></select></label>
           <label style="display:flex; flex-direction:column; gap:3px;">거래처 <input id="plPartner" class="mini-input" list="plPartnerDl" placeholder="🔍 거래처" style="width:200px; text-align:left;"></label>
           <datalist id="plPartnerDl"></datalist>
           <label style="display:flex; flex-direction:column; gap:3px;">수량 (개) <input id="plQty" class="mini-input num" inputmode="decimal" style="width:80px;"></label>
@@ -1594,7 +1594,7 @@
           <div class="card" data-esec="ship">
             <h2>완제품 출고 <span class="sub">같은 날 생산한 제품을 내보내려면 생산 입력을 먼저 저장하세요 (저장된 생산분만 출고 가능 재고로 잡힙니다)</span></h2>
             <div class="tbl-wrap"><table>
-              <thead><tr><th>제품명</th><th>생산일자 (재고 LOT)</th><th>거래처</th><th title="이 출고와 함께 나간 파렛트 — 저장하면 파렛트 관리에 기록되고 파렛트 재고에서 빠집니다">파렛트</th><th class="r">출고량</th><th></th></tr></thead>
+              <thead><tr><th>제품명</th><th>생산일자 (재고 LOT)</th><th>거래처</th><th title="이 출고와 함께 나간 파렛트·빵상자 — 저장하면 파렛트·빵상자 관리에 기록되고 그 재고에서 빠집니다">파렛트·빵상자</th><th class="r">출고량</th><th></th></tr></thead>
               <tbody class="num" id="eShip"></tbody>
             </table></div>
             <div class="draft-foot"><button class="btn sm" id="addShip">+ 출고 행 추가</button>

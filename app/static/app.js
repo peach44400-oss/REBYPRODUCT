@@ -138,7 +138,7 @@ async function reloadMaster(t) {
 }
 
 /* ── 네비게이션 ─────────────────────── */
-const TITLES = { dash: "대시보드", prod: "생산 현황", workorder: "작업지시서", ship: "출고 현황", invoice: "거래명세서", recv: "미수금", salesrep: "매출 통계", pcard: "거래처 원장", postat: "발주 현황", purchrep: "매입 통계", salesorder: "수주 관리", entry: "일일 입력", entprod: "생산 입력", entship: "출고 입력", entstock: "재고·입고 입력", lot: "LOT 관리", matstat: "자재 현황", sched: "출고 스케줄", prodsched: "생산 스케줄", items: "기준정보 관리", ana: "분석", lookup: "기록 조회", memos: "특이사항", staff: "인원 관리", pnl: "손익 요약", quote: "견적 계산", pallet: "파렛트 관리", freight: "운송 현황" };
+const TITLES = { dash: "대시보드", prod: "생산 현황", workorder: "작업지시서", ship: "출고 현황", invoice: "거래명세서", recv: "미수금", salesrep: "매출 통계", pcard: "거래처 원장", postat: "발주 현황", purchrep: "매입 통계", salesorder: "수주 관리", entry: "일일 입력", entprod: "생산 입력", entship: "출고 입력", entstock: "재고·입고 입력", lot: "LOT 관리", matstat: "자재 현황", sched: "출고 스케줄", prodsched: "생산 스케줄", items: "기준정보 관리", ana: "분석", lookup: "기록 조회", memos: "특이사항", staff: "인원 관리", pnl: "손익 요약", quote: "견적 계산", pallet: "파렛트·빵상자 관리", freight: "운송 현황" };
 /* 표 검색(필터)은 화면·탭을 옮기면 초기화한다.
    남아 있으면 다른 화면에서 '등록된 항목이 없습니다'만 보여 데이터가 없는 것처럼 오해하게 된다.
    ※ 행 추가용 검색(qaProd 등)은 필터가 아니라 입력칸이므로 대상 아님. */
@@ -1516,11 +1516,10 @@ async function loadDay(date) {
   E.viewers = d.viewers || [];
   renderEntryViewers();
   await ensureBomAll();   // 자재 사용의 블록 판정·배합수 역산에 배합비 필요
-  // 예전 계산 방식(박스 배정 시 포장지 0롤)으로 저장된 포장지를 생산수량 ÷ 개입수(올림)로 보정
-  const wrapFixed = E.prod.reduce((a, r) => a + (Number(r.prod_qty) > 0 ? updatePackUsage(r.product_id, true) : 0), 0);
+  // (v1.136.0) 예전엔 0롤로 저장된 포장지를 불러올 때 자동으로 다시 계산했지만,
+  //  안 쓴 포장지를 일부러 0으로 저장해도 다시 1롤로 채워지는 문제가 있어 제거 — 저장된 값을 그대로 보여준다.
   renderAll();
-  E.dirty = wrapFixed > 0;   // 막 불러온 상태 = 저장된 상태 (보정이 있으면 저장 필요)
-  if (wrapFixed) toast(`포장지(롤) ${wrapFixed}건이 0으로 저장돼 있어 생산수량 ÷ 개입수로 다시 계산했습니다 — 확인 후 저장하세요`);
+  E.dirty = false;   // 막 불러온 상태 = 저장된 상태
 }
 // 일일 입력 화면에서 사용자가 값을 바꾸면 '미저장' 표시 — 다른 화면 이동 시 저장 여부 확인에 사용
 if ($("scr-entry")) {
@@ -2663,17 +2662,30 @@ function renderShip() {
     || `<tr><td colspan="6" class="auto">+ 출고 행 추가를 누르세요</td></tr>`;
 }
 // 출고 행 파렛트 — 종류('파렛트' 체크한 부재료, 중단 포함 · 전체 이름 표시) + 수량. 저장하면 파렛트 관리에 기록·파렛트 재고 차감
-const palletTypes = () => (M.sub || []).filter(m => +m.is_pallet === 1);   // 기준정보 부재료의 '파렛트' 체크 기준 (이름 오타와 무관)
+const palletTypes = () => (M.sub || []).filter(m => +m.is_pallet > 0);   // 기준정보 부재료의 '파렛트'(1)·'빵상자'(2) 체크 기준 (이름 오타와 무관)
+const ctrKindOf = mid => { const m = (M.sub || []).find(x => x.id === +mid); return m && +m.is_pallet === 2 ? "빵상자" : "파렛트"; };
+// 출고 행들의 파렛트·빵상자 수 요약 — "파렛트 3개 · 빵상자 12개"
+function ctrSumText(rows) {
+  const s = {};
+  rows.forEach(r => { const q = Number(r.pallet_qty) || 0; if (q > 0) { const k = ctrKindOf(r.pallet_mid); s[k] = (s[k] || 0) + q; } });
+  return ["파렛트", "빵상자"].filter(k => s[k]).map(k => `${k} ${NF(s[k])}개`).join(" · ");
+}
+// 종류 목록 <option> — 파렛트·빵상자가 둘 다 있으면 묶음(optgroup)으로 나눠 표시
+function ctrOptions(pts, selId) {
+  const opt = t => `<option value="${t.id}"${t.id === selId ? " selected" : ""}>${esc(t.name)}</option>`;
+  const pl = pts.filter(t => +t.is_pallet !== 2), bx = pts.filter(t => +t.is_pallet === 2);
+  if (!pl.length || !bx.length) return pts.map(opt).join("");
+  return `<optgroup label="🪵 파렛트">${pl.map(opt).join("")}</optgroup><optgroup label="📦 빵상자">${bx.map(opt).join("")}</optgroup>`;
+}
 function shipPalletCell(r) {
   const pts = palletTypes(); if (!pts.length) return "";
   if (!pts.some(t => t.id === r.pallet_mid)) {   // 기본 종류 = 마지막에 고른 것 (없으면 첫 번째)
     let last = null; try { last = +localStorage.getItem("shipPalletMid") || null; } catch (e) { }
-    r.pallet_mid = pts.some(t => t.id === last) ? last : pts[0].id;
+    r.pallet_mid = pts.some(t => t.id === last) ? last : (pts.find(t => +t.is_pallet !== 2) || pts[0]).id;   // 처음엔 파렛트 우선
   }
-  return `<select class="mini-sel" data-f="pallet_mid" style="width:auto; min-width:150px;" title="파렛트 종류">${pts.map(t =>
-    `<option value="${t.id}"${t.id === r.pallet_mid ? " selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
+  return `<select class="mini-sel" data-f="pallet_mid" style="width:auto; min-width:150px;" title="파렛트·빵상자 종류">${ctrOptions(pts, r.pallet_mid)}</select>
     <input class="mini-input num" data-f="pallet_qty" value="${r.pallet_qty || ""}" placeholder="개" style="width:52px;"
-      title="이 출고와 함께 나간 파렛트 수 — 저장하면 파렛트 관리에 기록되고 파렛트 재고에서 빠집니다">`;
+      title="이 출고와 함께 나간 파렛트·빵상자 수 — 저장하면 파렛트·빵상자 관리에 기록되고 그 재고에서 빠집니다">`;
 }
 $("eShip").addEventListener("input", e => {   // (wireEntryTable보다 먼저 등록 — 그쪽이 표를 다시 그려도 기억되게)
   if (e.target.dataset.f === "pallet_mid") try { localStorage.setItem("shipPalletMid", e.target.value); } catch (err) { }
@@ -2810,9 +2822,9 @@ $("freightFromShip").onclick = () => {
     if (E.freight.some(f => f.dest_partner_id === pid)) return;
     const p = (M.partner || []).find(x => x.id === pid);
     const rows = E.ship.filter(r => r.product_id && r.partner_id === pid);
-    const pl = rows.reduce((s, r) => s + (Number(r.pallet_qty) || 0), 0);
+    const pl = ctrSumText(rows);
     E.freight.push({ ...newFreightRow(), dest: p ? p.name : "", dest_partner_id: pid,
-      note: `출고 ${rows.length}건` + (pl ? ` · 파렛트 ${NF(pl)}개` : "") });
+      note: `출고 ${rows.length}건` + (pl ? ` · ${pl}` : "") });
     added++;
   });
   if (added) E.dirty = true;
@@ -4336,7 +4348,7 @@ function showSaveSum(body, label) {
   const rowsHtml = [
     ["production", "🏭 생산실적", `${prod.length}종 · ${NF(prodQty)}개`],
     ["shipment", "🚚 완제품 출고", `${ship.length}건 · ${NF(shipQty)}개`
-      + (ship.some(r => Number(r.pallet_qty) > 0) ? ` · 파렛트 ${NF(ship.reduce((s, r) => s + (Number(r.pallet_qty) || 0), 0))}개` : "")],
+      + (ctrSumText(ship) ? ` · ${ctrSumText(ship)}` : "")],
     ["freight", "🚛 운송비", (body.freight || []).length ? `${body.freight.length}건 · ${NF(body.freight.reduce((s, r) => s + (Number(r.cost) || 0) + (Number(r.vat) || 0), 0))}원` : "없음"],
     ["usage", "🧾 자재 사용", `${usage.length}건`],
     ["staffing", "👷 인원·가동", `${staff.length}라인`],
@@ -4397,7 +4409,7 @@ const MCOLS = {
     row: r => {
       const canQty = r.prod_mult && r.stock != null ? r.stock * r.prod_mult : null;
       const canCnt = canQty != null && r.prod_per ? canQty / r.prod_per : null;
-      return [codeCell(r), `<button class="uselink" data-mhist="${r.id}">${esc(r.name)}</button>${tfChip(r)}${+r.is_pallet === 1 ? ' <span class="chip cat" title="파렛트 — 파렛트 관리·출고 행 파렛트 칸에 나옴">🪵 파렛트</span>' : ""}`, esc(r.unit), r.pack_count ? NF(r.pack_count) : "—", NF(r.unit_price), NF(r.safety_stock), r.shelf_days || "—", stockCell(r), stockDaysCell(r),
+      return [codeCell(r), `<button class="uselink" data-mhist="${r.id}">${esc(r.name)}</button>${tfChip(r)}${+r.is_pallet === 1 ? ' <span class="chip cat" title="파렛트 — 파렛트·빵상자 관리·출고 행 파렛트·빵상자 칸에 나옴">🪵 파렛트</span>' : +r.is_pallet === 2 ? ' <span class="chip cat" title="빵상자 — 파렛트·빵상자 관리·출고 행 파렛트·빵상자 칸에 나옴">📦 빵상자</span>' : ""}`, esc(r.unit), r.pack_count ? NF(r.pack_count) : "—", NF(r.unit_price), NF(r.safety_stock), r.shelf_days || "—", stockCell(r), stockDaysCell(r),
         canQty != null ? NF(Math.round(canQty)) : '<span class="auto">환산 미설정</span>',
         canCnt != null ? `<span style="${canCnt < 3 ? "color:var(--warn); font-weight:700" : ""}">${NF(Math.round(canCnt * 10) / 10)}회</span>` : "—",
         esc(r.stock_date || "—"), chip(r.status)];
@@ -7223,7 +7235,7 @@ const MFORMS = {
     ["status", "상태", "sel", ["사용중", "중단"]], ["note", "비고", "full"]],
   sub: [["name", "자재명 *"], ["code", "품목코드 (비우면 자동 부여 · 부자재 SM####)"], ["kind", "구분", "sel", [["sub", "부재료"], ["raw", "원재료"], ["cons", "소모품"], ["equip", "비품"]]],
     ["spec", "규격 (예: 500ea/롤)"], ["unit", "단위", "sel", ["개", "ea", "롤", "박스", "묶음", "매"]],
-    ["is_pallet", "🪵 파렛트 — 체크하면 파렛트 관리·일일 입력 출고 행의 '파렛트' 칸에 나옵니다", "chk"],
+    ["is_pallet", "체크하면 파렛트·빵상자 관리·출고 입력 행의 '파렛트·빵상자' 칸에 나옵니다 (둘 중 하나만)", "ctr"],
     ["pack_count", "개입수 (개수 단위일 때만 · 예: 16개입=16 → 소모=생산수량÷개입수)", "num"],
     ["pack_set", "포장 세트 (읽기 전용 — 부재료 탭의 [📦 포장 세트]에서 관리 · 여러 세트 동시 소속 가능)", "ro"],
     ["unit_price", "단가 (원 · 부가세 별도 공급가)", "num"], ["taxfree", "부가세", "sel", TAX_OPTS],
@@ -7411,6 +7423,12 @@ function openMaster(type, row) {
       return `<div class="${cls}"><label>${label}</label>
         <input data-mf="${f}" value="${esc(v)}" list="mstdl_${f}" placeholder="선택 또는 직접 입력">
         <datalist id="mstdl_${f}">${opts.map(o => `<option value="${esc(o)}">`).join("")}</datalist></div>`;
+    if (kind === "ctr")     // 파렛트(1) / 빵상자(2) 체크 — 둘 중 하나만, 둘 다 해제 = 0
+      return `<div class="fld full"><div style="display:flex; align-items:center; gap:18px; flex-wrap:wrap; font-weight:600;">
+        <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" data-ctr="1" ${+v === 1 ? "checked" : ""} style="width:auto;"> 🪵 파렛트</label>
+        <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" data-ctr="2" ${+v === 2 ? "checked" : ""} style="width:auto;"> 📦 빵상자</label>
+        <span class="auto" style="font-weight:400; font-size:12px;">— ${label}</span></div>
+        <input type="hidden" data-mf="${f}" value="${+v > 0 ? +v : 0}"></div>`;
     if (kind === "chk")     // 예/아니오 체크 — 저장 시 1/0
       return `<div class="fld full"><label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600;">
         <input type="checkbox" data-mf="${f}" ${+v === 1 ? "checked" : ""} style="width:auto;"> ${label}</label></div>`;
@@ -12735,22 +12753,24 @@ async function loadPallet() {
   try { PL.d = await api(`/api/pallets?frm=${$("plFrom").value}&to=${$("plTo").value}`); } catch (e) { return; }
   const cur = $("plType").value;
   $("plType").innerHTML = PL.d.types.length
-    ? PL.d.types.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")
-    : `<option value="">파렛트가 없습니다 — 기준정보 > 부재료에서 '파렛트' 체크</option>`;
+    ? ctrOptions(PL.d.types, null)
+    : `<option value="">파렛트·빵상자가 없습니다 — 기준정보 > 부재료에서 '파렛트' 또는 '빵상자' 체크</option>`;
   if (cur && PL.d.types.some(t => String(t.id) === cur)) $("plType").value = cur;
   renderPallet();
 }
 function renderPallet() {
   const d = PL.d; if (!d) return;
-  const types = d.types, byType = {}, byP = {};
+  const types = d.types, byType = {}, byP = {}, byKind = {};
   let total = 0;
   d.moves.forEach(mv => {
     total += mv.qty;
+    const kk = +mv.ptype === 2 ? "빵상자" : "파렛트"; byKind[kk] = (byKind[kk] || 0) + mv.qty;
     byType[mv.type_name] = (byType[mv.type_name] || 0) + mv.qty;
     const p = byP[mv.partner] = byP[mv.partner] || { partner: mv.partner, total: 0, t: {}, days: new Set() };
     p.total += mv.qty; p.t[mv.material_id] = (p.t[mv.material_id] || 0) + mv.qty; p.days.add(mv.date);
   });
-  $("plKpis").innerHTML = [["기간 출고", NF(total) + "개"], ...Object.entries(byType).map(([k, v]) => [k, NF(v) + "개"])]
+  const kindKpi = ["파렛트", "빵상자"].filter(k => byKind[k]).map(k => [`기간 출고 · ${k}`, NF(byKind[k]) + "개"]);
+  $("plKpis").innerHTML = [...(kindKpi.length ? kindKpi : [["기간 출고", "0개"]]), ...Object.entries(byType).map(([k, v]) => [k, NF(v) + "개"])]
     .map(([t, v]) => `<span class="pchip num">${esc(t)} <b style="margin-left:4px">${v}</b></span>`).join("")
     // 파렛트 현재고 — 출고는 차감, 입고는 일일 입력 > 원부자재 입고
     + `<span style="flex-basis:100%;"></span>` + types.map(t => `<span class="pchip num" title="${t.onhand < 0 ? "입고보다 출고가 많습니다 — 일일 입력 > 원부자재 입고에 보유 수량을 넣어주세요" : ""}">현재고 · ${esc(t.name)} <b style="margin-left:4px;${t.onhand < 0 ? "color:var(--crit);" : ""}">${NF(t.onhand)}${esc(t.unit || "")}</b></span>`).join("");
@@ -12764,12 +12784,12 @@ function renderPallet() {
   $("plByPartner").innerHTML = prow.length ? `<div class="tbl-wrap"><table style="font-size:13px;"><thead><tr><th>거래처</th>${usedTypes.map(t => `<th class="r">${esc(t.name)}</th>`).join("")}<th class="r">합계</th><th class="r">출고일 수</th></tr></thead>
     <tbody class="num">${prow.map(p => `<tr><td><b>${esc(p.partner)}</b></td>${usedTypes.map(t => `<td class="r">${p.t[t.id] ? NF(p.t[t.id]) : ""}</td>`).join("")}<td class="r"><b>${NF(p.total)}</b></td><td class="r">${p.days.size}</td></tr>`).join("")}
     <tr style="background:var(--bg); font-weight:700;"><td>합계</td>${usedTypes.map(t => `<td class="r">${NF(prow.reduce((a, p) => a + (p.t[t.id] || 0), 0))}</td>`).join("")}<td class="r">${NF(total)}</td><td></td></tr></tbody></table></div>`
-    : `<div class="auto">이 기간 파렛트 출고 기록이 없습니다</div>`;
+    : `<div class="auto">이 기간 파렛트·빵상자 출고 기록이 없습니다</div>`;
   const canW = ROLE !== "guest";
-  $("plList").innerHTML = d.moves.length ? `<div class="tbl-wrap"><table style="font-size:12.5px;"><thead><tr><th>날짜</th><th>파렛트 종류</th><th>거래처</th><th class="r">수량</th><th>비고</th><th>입력</th><th></th></tr></thead>
+  $("plList").innerHTML = d.moves.length ? `<div class="tbl-wrap"><table style="font-size:12.5px;"><thead><tr><th>날짜</th><th>종류</th><th>거래처</th><th class="r">수량</th><th>비고</th><th>입력</th><th></th></tr></thead>
     <tbody class="num">${d.moves.map(mv => `<tr><td>${esc(mv.date)} (${dowOf(mv.date)})</td><td>${esc(mv.type_name)}</td><td><b>${esc(mv.partner)}</b></td><td class="r">${NF(mv.qty)}</td>
       <td class="auto">${esc(mv.note || "")}</td><td class="auto">${esc(mv.created_by || "")}</td>
-      <td style="white-space:nowrap;">${mv.src === "ship" ? `<span class="auto" title="일일 입력 > 완제품 출고 행에서 넣은 파렛트 — 그 화면에서 수정">일일 입력 출고</span>`
+      <td style="white-space:nowrap;">${mv.src === "ship" ? `<span class="auto" title="출고 입력 > 완제품 출고 행에서 넣은 파렛트·빵상자 — 그 화면에서 수정">일일 입력 출고</span>`
         : canW ? `<button class="btn ghost sm" data-pledit="${mv.id}">수정</button> <button class="btn ghost sm" data-pldel="${mv.id}" style="color:var(--crit);">삭제</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
     : `<div class="auto">기록이 없습니다</div>`;
 }
@@ -12788,7 +12808,7 @@ $("plAdd").onclick = async () => {
     partner_id: pa ? pa.id : null, partner_name: pa ? "" : pname, qty: $("plQty").value, note: $("plNote").value };
   try {
     await api("/api/pallets", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    toast(PL.editId ? "수정했습니다" : `🪵 ${pname || "거래처"} 파렛트 ${$("plQty").value}개 출고 기록`);
+    toast(PL.editId ? "수정했습니다" : `${pname || "거래처"} ${ctrKindOf(body.material_id)} ${$("plQty").value}개 출고 기록`);
     plResetForm();
     const dd = body.date;
     if (dd < $("plFrom").value || dd > $("plTo").value) { $("plFrom").value = dd.slice(0, 8) + "01"; $("plTo").value = dd; }
@@ -12807,14 +12827,14 @@ $("plList").addEventListener("click", async e => {
     return;
   }
   const del = e.target.closest("[data-pldel]");
-  if (del && confirm("이 파렛트 출고 기록을 삭제할까요?")) {
+  if (del && confirm("이 파렛트·빵상자 출고 기록을 삭제할까요?")) {
     try { await api("/api/pallets/" + del.dataset.pldel, { method: "DELETE" }); loadPallet(); } catch (err) { }
   }
 });
 $("plCsv").onclick = () => {
   const d = PL.d; if (!d || !d.moves.length) return toast("내보낼 기록이 없습니다");
   const cell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const lines = [["날짜", "파렛트 종류", "거래처", "수량", "비고", "입력"].map(cell).join(",")]
+  const lines = [["날짜", "종류", "거래처", "수량", "비고", "입력"].map(cell).join(",")]
     .concat(d.moves.slice().reverse().map(mv => [mv.date, mv.type_name, mv.partner, mv.qty, mv.note || "", mv.created_by || ""].map(cell).join(",")));
   const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
@@ -15590,3 +15610,11 @@ window.addEventListener("load", () => {
   if ((location.hash || "").startsWith("#schedfull")) { window.ME = me; return; }
   await startApp(me);
 })();
+
+// 기준정보 부재료 폼 — 🪵 파렛트 / 📦 빵상자 체크는 둘 중 하나만 (is_pallet = 1 / 2, 둘 다 해제 = 0)
+document.addEventListener("change", e => {
+  const c = e.target.closest && e.target.closest("[data-ctr]"); if (!c) return;
+  const box = c.closest(".fld"); if (!box) return;
+  box.querySelectorAll("[data-ctr]").forEach(x => { if (x !== c) x.checked = false; });
+  const h = box.querySelector('[data-mf="is_pallet"]'); if (h) h.value = c.checked ? c.dataset.ctr : "0";
+});

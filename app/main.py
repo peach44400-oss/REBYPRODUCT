@@ -43,7 +43,7 @@ CHAT_DIR.mkdir(exist_ok=True)
 BACKUP_DIR = DATA_BASE / "백업"          # DB 자동/수동 백업
 
 # ── 앱 버전 & 자동 업데이트 ────────────────────────────
-APP_VERSION = "1.135.3"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
+APP_VERSION = "1.136.0"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
 # 업데이트 진행 상태 — 관리자가 업데이트를 시작하면 True. 접속자 폴링(presence)이 이 값을 받아 화면에 안내한다.
 _UPDATE_STATE = {"updating": False, "version": ""}
 # 새 버전 정보(version.json)를 읽어올 주소.
@@ -6758,10 +6758,10 @@ def day_save(request: Request, date: str, body: dict):
                 except ValueError:
                     pq = 0
                 if pq < 0:
-                    raise HTTPException(400, "파렛트 수량에 음수는 저장할 수 없습니다")
+                    raise HTTPException(400, "파렛트·빵상자 수량에 음수는 저장할 수 없습니다")
                 pmid = r.get("pallet_mid") or None
                 if pq > 0 and not pmid:
-                    raise HTTPException(400, "출고 행의 파렛트 종류를 골라주세요")
+                    raise HTTPException(400, "출고 행의 파렛트·빵상자 종류를 골라주세요")
                 if pq > 0:
                     new_pl.append(con.execute("""INSERT INTO pallet_move(date, kind, material_id, partner_id, qty, note, created_by, src)
                         VALUES(?, 'out', ?, ?, ?, '', ?, 'ship')""",
@@ -9281,10 +9281,11 @@ def _pallet_types(con):
     """파렛트 종류 = 기준정보 부재료에서 '파렛트' 체크(is_pallet=1)한 것 — 이름 오타와 무관.
     상태 '중단'도 포함 — 생산 사용 목록에서 숨기려고 중단으로 둔 파렛트가 있음(AJ·KPP). onhand = 최신 실재고."""
     return rows(con.execute("""SELECT id, name, COALESCE(code,'') code, unit, COALESCE(status,'사용중') status,
+            CAST(COALESCE(is_pallet,0) AS INTEGER) is_pallet,
             COALESCE((SELECT real_qty FROM material_daily md WHERE md.material_id=material.id
                       ORDER BY date DESC LIMIT 1), 0) onhand FROM material
-        WHERE kind='sub' AND COALESCE(is_pallet,0)=1
-        ORDER BY sort, name"""))
+        WHERE kind='sub' AND CAST(COALESCE(is_pallet,0) AS INTEGER)>0
+        ORDER BY CAST(COALESCE(is_pallet,0) AS INTEGER), sort, name"""))   # 1=파렛트, 2=빵상자 (v1.136.0)
 
 
 def _pallet_sync_usage(con, move_id, old=None):
@@ -9325,6 +9326,7 @@ def pallets_get(request: Request, frm: str = "", to: str = ""):
     con = connect()
     try:
         moves = rows(con.execute("""SELECT pm.*, COALESCE(m.name,'(삭제된 종류)') type_name,
+                CAST(COALESCE(m.is_pallet,1) AS INTEGER) ptype,
                 COALESCE(pa.name, NULLIF(pm.partner_name,''), '거래처 미지정') partner
             FROM pallet_move pm LEFT JOIN material m ON m.id=pm.material_id LEFT JOIN partner pa ON pa.id=pm.partner_id
             WHERE pm.date BETWEEN ? AND ? ORDER BY pm.date DESC, pm.id DESC""", (frm, to)))
@@ -9345,19 +9347,19 @@ def pallets_add(request: Request, body: dict):
     except ValueError:
         qty = 0
     if qty <= 0:
-        raise HTTPException(400, "파렛트 수량을 입력해주세요")
+        raise HTTPException(400, "파렛트·빵상자 수량을 입력해주세요")
     mid = body.get("material_id")
     pid = body.get("partner_id") or None
     pname = (body.get("partner_name") or "").strip()[:100]
     if not mid:
-        raise HTTPException(400, "파렛트 종류를 고르세요")
+        raise HTTPException(400, "파렛트·빵상자 종류를 고르세요")
     if not pid and not pname:
         raise HTTPException(400, "거래처를 입력해주세요")
     date = (body.get("date") or "").strip() or dt.date.today().isoformat()
     con = connect()
     try:
         if not con.execute("SELECT 1 FROM material WHERE id=?", (mid,)).fetchone():
-            raise HTTPException(400, "파렛트 종류를 찾을 수 없습니다")
+            raise HTTPException(400, "파렛트·빵상자 종류를 찾을 수 없습니다")
         user = request.state.user.get("username", "")
         old = None
         if body.get("id"):
