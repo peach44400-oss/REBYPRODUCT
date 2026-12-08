@@ -43,7 +43,7 @@ CHAT_DIR.mkdir(exist_ok=True)
 BACKUP_DIR = DATA_BASE / "백업"          # DB 자동/수동 백업
 
 # ── 앱 버전 & 자동 업데이트 ────────────────────────────
-APP_VERSION = "1.136.0"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
+APP_VERSION = "1.137.0"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
 # 업데이트 진행 상태 — 관리자가 업데이트를 시작하면 True. 접속자 폴링(presence)이 이 값을 받아 화면에 안내한다.
 _UPDATE_STATE = {"updating": False, "version": ""}
 # 새 버전 정보(version.json)를 읽어올 주소.
@@ -8628,7 +8628,7 @@ AI_HINTS = """업무 용어 → 테이블 안내 (SQLite):
 - 자재 입고 상세 = material_in (date 입고일, qty, price 단가, partner 거래처 이름(문자열), expiry 소비기한, note '발주 #번호'면 발주 입고).
   매입액 = qty*price (price 0은 단가 미입력).
 - 소비기한별 남은 자재(배치) = material_in 의 expiry 기준. 지난 소비기한은 제외.
-- 자재 사용 상세 = material_usage (date, material_id, product_id, qty, block 'semi:<id>'는 반제품 생산에 쓴 원료). 자재 폐기 = material_disposal.
+- 자재 사용 상세 = material_usage (date, material_id, product_id, qty, block 'semi:<id>'는 반제품 생산에 쓴 원료, product_id NULL + block 'sample:<제품id>'는 샘플 생산에 쓴 자재). 자재 폐기 = material_disposal.
 - 제품 = product (category 제품군). 생산 = production (date, product_id, prod_qty 생산수량, defect_qty 불량, line_id → line).
 - 출고(판매) = shipment (date, product_id, partner_id → partner, qty, unit_price, expiry 소비기한). 매출액 = qty * (unit_price, 0이면 product.unit_price).
 - 거래처 = partner (type 에 '판매처'·'자재 공급처'·'운송사'·'물류창고' 등이 쉼표로 들어감).

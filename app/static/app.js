@@ -1498,6 +1498,7 @@ async function loadDay(date) {
   E.usage = (d.usage || []).filter(u => !/^(semi|pallet):/.test(String(u.block || "")))   // 반제품 원재료 소비·파렛트 출고(서버 보관)는 화면 사용 목록에 안 넣음 → 저장 때 되돌아가 이중 차감되지 않게
     .map(u => ({ product_id: u.product_id, material_id: u.material_id, qty: u.qty, block: u.block || "" }));
   E.uratio = {};   // 이 날짜에서 '배합 선택'으로 적용한 배율 (표시 유지용)
+  E.samples = []; E.sampleQty = {};   // 샘플 생산 — 추가했지만 아직 자재가 없는 제품 · 샘플 수량(채우기용)
   E.uSrc = {};     // "pid|block" → {srcPid, srcBlock} — 다른 제품 배합을 가져와 쓰는 블록
   E.staff = d.staffing.map(mapStaffRow);
   E.prevStock = d.prev_stock; E.prevMaterials = d.prev_materials; E.prevDate = d.prev_date;
@@ -1699,11 +1700,13 @@ function recipeImportSel(pid) {
     ${active ? '<option value="__revert__">↩ 가져온 배합 되돌리기</option>' : ""}
     ${opts.join("")}</select>`;
 }
-function usageGroupHtml(pid, title, sub, buttons, addBar) {
+function usageGroupHtml(pid, title, sub, buttons, addBar, sampleBlk) {
   const admin = canM("mat_amt");   // 자재 금액 열람
   const nCols = admin ? 5 : 4;
   let gAmt = 0, gMiss = 0;
-  const items = E.usage.map((u, ui) => ({ u, ui })).filter(x => x.u.product_id === pid);
+  // 샘플 그룹 = 제품 없음(product_id null) + block 'sample:<제품id>' · 기타 사용 그룹은 샘플 행 제외
+  const items = E.usage.map((u, ui) => ({ u, ui })).filter(x => x.u.product_id === pid
+    && (sampleBlk ? x.u.block === sampleBlk : !isSampleBlk(x.u.block)));
   const kindOf = u => { const m = materialById(u.material_id); return m ? (isSupKind(m.kind) ? "sub" : m.kind) : (u.sec || "raw"); };   // 소모품은 부재료 칸에 표시
   const rowHtml = ({ u, ui }) => {
       const m = materialById(u.material_id) || {};
@@ -1758,13 +1761,14 @@ function usageGroupHtml(pid, title, sub, buttons, addBar) {
       const rows = items.filter(x => kindOf(x.u) === kind).map(rowHtml).join("");
       const label = kind === "raw" ? "원재료" : "부재료";
       const head = `<tr><td colspan="${nCols}" style="background:var(--bg); font-size:11.5px; font-weight:800; color:var(--muted); padding:5px 10px;">${SEC[kind]}</td></tr>`;
-      const emptyMsg = pid == null ? `사용한 ${label}를 아래에서 추가하세요`
+      const emptyMsg = pid == null ? (sampleBlk ? `배합비에 ${label}가 없습니다 — 아래에서 추가하세요` : `사용한 ${label}를 아래에서 추가하세요`)
         : (kind === "raw" ? "배합 수를 입력하면 배합비대로 자동 입력됩니다" : "포장지·박스 등 부재료 사용을 아래에서 추가하세요");
       const empty = rows ? "" : `<tr><td colspan="${nCols}" class="auto" style="font-size:12px; padding:4px 10px;">${emptyMsg}</td></tr>`;
+      const sb = sampleBlk || "";
       const foot = addBar ? `<tr><td colspan="${nCols}" style="padding:5px 10px 9px;">
-        <input class="mini-input" list="${kind === "raw" ? "qaMatRaw" : "qaMatSub"}" data-usearch="${pidKey}||${kind}"
+        <input class="mini-input" list="${kind === "raw" ? "qaMatRaw" : "qaMatSub"}" data-usearch="${pidKey}|${sb}|${kind}"
           placeholder="🔍 ${label} 검색 후 Enter" style="width:220px; text-align:left">
-        <button class="btn ghost sm" data-uadd="${pidKey}||${kind}" style="margin-left:6px;">＋ ${label} 추가</button></td></tr>` : "";
+        <button class="btn ghost sm" data-uadd="${pidKey}|${sb}|${kind}" style="margin-left:6px;">＋ ${label} 추가</button></td></tr>` : "";
       return head + rows + empty + foot;
     };
     bodyHtml = secHtml("raw") + secHtml("sub");
@@ -1783,6 +1787,80 @@ function usageGroupHtml(pid, title, sub, buttons, addBar) {
   </div>`;
 }
 
+/* ── 샘플 생산 — 판매용 생산(생산실적)과 별개로 샘플로 만든 제품의 자재 사용 기록 ──
+   저장: material_usage(product_id NULL, block 'sample:<제품id>') → 자재 재고에서 차감, 제품 생산·재고·원가에는 안 들어감.
+   [＋ 샘플 추가]로 제품을 고르면 그 제품 배합비의 원·부자재가 전부 나오고, 사용량을 적거나 '샘플 수량'으로 자동 채운다.
+   사용량을 안 적은(빈·0) 행은 저장하지 않는다. */
+const isSampleBlk = b => String(b || "").startsWith("sample:");
+function samplePids() {
+  const out = [];
+  (E.usage || []).forEach(u => { if (u.product_id == null && isSampleBlk(u.block)) { const p = +String(u.block).slice(7); if (p && !out.includes(p)) out.push(p); } });
+  (E.samples || []).forEach(p => { if (!out.includes(p)) out.push(p); });
+  return out;
+}
+function sampleSectionHtml() {
+  const pids = samplePids();
+  const prods = (M.product || []).filter(p => !p.is_semi && p.status !== "단종");
+  const groups = pids.map(pid => {
+    const p = productById(pid), blk = "sample:" + pid, sq = (E.sampleQty || {})[pid] ?? "";
+    const btns = `<span class="auto" style="font-size:12px;">샘플 수량</span>
+      <input class="mini-input num" data-sampleqty="${pid}" value="${esc(sq)}" placeholder="개" style="width:64px;" title="만든 샘플 개수 — [배합비대로 채우기]를 누르면 배합비 비율로 사용량을 계산해 넣습니다">
+      <button class="btn ghost sm" data-samplefill="${pid}" title="샘플 수량 × 배합비로 원재료 사용량, 개수 자재는 ÷ 개입수(올림)로 채웁니다 — 직접 고쳐도 됩니다">배합비대로 채우기</button>
+      <button class="btn ghost sm" data-sampledel="${pid}" style="color:var(--crit);">샘플 삭제</button>`;
+    return usageGroupHtml(null, `🧪 샘플 — ${esc(p ? p.name : "(삭제된 제품)")}`, "생산·재고엔 안 들어가고 자재만 차감", btns, true, blk);
+  }).join("");
+  return `<div class="ugroup" style="border-style:dashed;">
+    <div class="ughead"><span class="uno">🧪 샘플 생산</span>
+      <span class="auto">샘플로 만든 제품의 원·부자재 사용 — 제품을 고르면 배합비의 원·부자재가 전부 나옵니다 (사용량 적은 것만 저장)</span></div>
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:6px 10px 10px;">
+      <select id="eSampleSel" class="mini-sel" style="min-width:220px;"><option value="">— 샘플 제품 선택 —</option>${prods.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select>
+      <button class="btn sm" data-sampleadd="1">＋ 샘플 추가</button>
+    </div></div>` + groups;
+}
+async function sampleAdd(pid) {
+  await ensureBomAll();
+  const blk = "sample:" + pid, p = productById(pid);
+  if (samplePids().includes(pid)) { toast(`'${p ? p.name : "?"}' 샘플이 이미 있습니다`); return; }
+  E.samples = E.samples || []; E.samples.push(pid);
+  const seen = new Set(); let n = 0;
+  const list = (BOMALL[pid] || []).slice().sort((a, b) => {   // 원재료 → 부재료 순
+    const ka = isSupKind((materialById(a.material_id) || {}).kind) ? 1 : 0, kb = isSupKind((materialById(b.material_id) || {}).kind) ? 1 : 0;
+    return ka - kb; });
+  list.forEach(b => {
+    if (!b.material_id || seen.has(b.material_id) || !materialById(b.material_id)) return;
+    seen.add(b.material_id); n++;
+    E.usage.push({ product_id: null, material_id: b.material_id, qty: "", block: blk });
+  });
+  renderUsage();
+  toast(n ? `🧪 '${p ? p.name : "?"}' 샘플 — 배합비 자재 ${n}종을 꺼냈습니다. 사용량을 적거나 샘플 수량 입력 후 [배합비대로 채우기]`
+          : `'${p ? p.name : "?"}' 배합비가 없습니다 — 아래 검색으로 자재를 추가하세요`);
+}
+async function sampleFill(pid) {
+  await ensureBomAll();
+  const n = Number(String((E.sampleQty || {})[pid] ?? "").replace(/,/g, ""));
+  if (!(n > 0)) { toast("샘플 수량(개)을 먼저 입력하세요"); return; }
+  const blk = "sample:" + pid, y = Number((productById(pid) || {}).batch_yield) || 0, agg = {};
+  (BOMALL[pid] || []).forEach(b => {
+    const m = materialById(b.material_id); if (!m) return;
+    let q;
+    if (isCountMat(m)) q = Number(m.pack_count) > 0 ? n / Number(m.pack_count) : n;   // 개수 자재: 개수 ÷ 개입수 (아래에서 올림)
+    else {
+      q = Number(b.batch_qty) > 0 && y > 0 ? Number(b.batch_qty) * n / y : Number(b.qty_per_unit || 0) * n;
+      if (b.unit === "g" && m.unit === "kg") q /= 1000;
+    }
+    agg[b.material_id] = (agg[b.material_id] || 0) + q;
+  });
+  let c = 0;
+  Object.entries(agg).forEach(([k, q]) => {
+    const mid = +k, m = materialById(mid);
+    q = isCountMat(m) ? Math.ceil(q - 1e-9) : Math.round(q * 1000) / 1000;
+    const ex = E.usage.find(u => u.product_id == null && u.block === blk && u.material_id === mid);
+    if (ex) ex.qty = q; else E.usage.push({ product_id: null, material_id: mid, qty: q, block: blk });
+    c++;
+  });
+  renderUsage();
+  toast(c ? `샘플 ${NF(n)}개 기준으로 ${c}종 사용량을 채웠습니다 — 확인 후 저장하세요` : "배합비가 없어 채울 자재가 없습니다");
+}
 function renderUsage() {
   const box = $("eUsage");
   if (!E.date) { box.innerHTML = '<div class="auto">달력에서 날짜를 선택하세요</div>'; return; }
@@ -1823,6 +1901,7 @@ function renderUsage() {
   // 기타 사용 (생산 외) — 제품 없이 쓴 자재. 생산실적과 무관하게 항상 입력 가능
   h += usageGroupHtml(null, "기타 사용 (생산 외)",
     "빵 생산과 무관한 사용 — 테스트·청소·타용도 등", "", true);
+  h += sampleSectionHtml();
   if (canM("mat_amt")) {
     let tot = 0;
     E.usage.forEach(u => {
@@ -1835,6 +1914,7 @@ function renderUsage() {
   box.innerHTML = h;
 }
 $("eUsage").addEventListener("input", e => {
+  if (e.target.dataset.sampleqty) { (E.sampleQty = E.sampleQty || {})[e.target.dataset.sampleqty] = e.target.value; return; }
   const tr = e.target.closest("tr[data-ui]"); if (!tr) return;
   const f = e.target.dataset.uf; if (!f) return;
   const u = E.usage[+tr.dataset.ui];
@@ -1911,7 +1991,20 @@ $("eUsage").addEventListener("keydown", e => {
     if (v) { usageAddByName(+pidS || null, v, kind, block); }   // 0 = 기타 사용(제품 없음)
   }
 });
-$("eUsage").addEventListener("click", e => {
+$("eUsage").addEventListener("click", async e => {
+  const sAdd = e.target.closest("[data-sampleadd]");
+  if (sAdd) { const sel = $("eSampleSel"); const pid = sel && +sel.value; if (!pid) return toast("샘플로 만든 제품을 고르세요"); await sampleAdd(pid); return; }
+  const sFill = e.target.closest("[data-samplefill]");
+  if (sFill) { await sampleFill(+sFill.dataset.samplefill); return; }
+  const sDel = e.target.closest("[data-sampledel]");
+  if (sDel) {
+    const pid = +sDel.dataset.sampledel, blk = "sample:" + pid, p = productById(pid);
+    const n = E.usage.filter(u => u.product_id == null && u.block === blk).length;
+    if (n && !confirm(`샘플 '${p ? p.name : "?"}'의 자재 ${n}건을 지울까요?\n저장하면 반영됩니다.`)) return;
+    E.usage = E.usage.filter(u => !(u.product_id == null && u.block === blk));
+    E.samples = (E.samples || []).filter(x => x !== pid);
+    renderUsage(); return;
+  }
   const del = e.target.closest("[data-udel]");
   if (del) { E.usage.splice(+del.closest("tr[data-ui]").dataset.ui, 1); renderUsage(); return; }
   const add = e.target.closest("[data-uadd]");
@@ -4059,7 +4152,8 @@ function buildProdBody() {
     // 자재를 고른 행은 사용량이 비어도 0으로 저장 — 저장 후 다시 열어도 행이 남게 한다.
     // (실측 자동계산은 서버 estimate에서 qty>0만 반영하므로 0 저장이 추정을 왜곡하지 않는다)
     usage: E.usage.filter(u => u.material_id)
-      .map(u => ({ ...u, qty: Number(String(u.qty ?? "").replace(/,/g, "")) || 0 })),
+      .map(u => ({ ...u, qty: Number(String(u.qty ?? "").replace(/,/g, "")) || 0 }))
+      .filter(u => !(u.product_id == null && isSampleBlk(u.block) && !(u.qty > 0))),   // 샘플: 안 쓴(빈) 자재 행은 저장 안 함
     // 반제품 생산 (반제품=직접 만드는 자재) — 배합수 → 반제품 재고↑ + 원재료 자동 차감(서버가 semi_bom대로)
     semi_mat_prod: (E.semiProd || []).filter(r => r.material_id).map(r => ({
       material_id: r.material_id,
@@ -4360,7 +4454,7 @@ function showSaveSum(body, label) {
   const zeroUse = usage.filter(u => u.material_id && !(Number(u.qty) > 0));
   if (zeroUse.length) {
     const byProd = {};
-    zeroUse.forEach(u => { const k = u.product_id == null ? "기타 사용" : ((productById(u.product_id) || {}).name || "제품"); (byProd[k] = byProd[k] || []).push((materialById(u.material_id) || {}).name || "자재"); });
+    zeroUse.forEach(u => { const k = u.product_id == null ? (isSampleBlk(u.block) ? "샘플 " + ((productById(+String(u.block).slice(7)) || {}).name || "") : "기타 사용") : ((productById(u.product_id) || {}).name || "제품"); (byProd[k] = byProd[k] || []).push((materialById(u.material_id) || {}).name || "자재"); });
     html += `<div class="ssum-row warn" style="display:block;"><div><span>⚠️ 사용량 미입력(0) 자재</span> <span class="sv">${zeroUse.length}건</span></div>
       <div style="font-size:12px; font-weight:500; margin-top:4px; line-height:1.5; white-space:normal;">${Object.keys(byProd).map(k => `<div>· <b>${esc(k)}</b>: ${byProd[k].map(esc).join(", ")}</div>`).join("")}
       <div class="auto" style="margin-top:3px;">정말 안 썼으면 그대로 저장해도 됩니다. 깜빡했으면 [취소] 후 사용량을 적어 주세요.</div></div></div>`;
