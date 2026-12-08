@@ -43,7 +43,7 @@ CHAT_DIR.mkdir(exist_ok=True)
 BACKUP_DIR = DATA_BASE / "백업"          # DB 자동/수동 백업
 
 # ── 앱 버전 & 자동 업데이트 ────────────────────────────
-APP_VERSION = "1.137.0"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
+APP_VERSION = "1.138.0"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
 # 업데이트 진행 상태 — 관리자가 업데이트를 시작하면 True. 접속자 폴링(presence)이 이 값을 받아 화면에 안내한다.
 _UPDATE_STATE = {"updating": False, "version": ""}
 # 새 버전 정보(version.json)를 읽어올 주소.
@@ -5644,7 +5644,7 @@ def prodreport(request: Request, mode: str = "d", date: str = ""):
             SELECT st.date, COALESCE(pl.name, l.name, '—') line, COALESCE(l.process,'') process,
                    COALESCE(NULLIF(st.target_hours,0), l.std_hours, 8) std_hours,
                    st.headcount + st.agency_count headcount, st.work_hours, st.stop_reason,
-                   st.agency_count,
+                   st.agency_count, COALESCE(st.roles,'') roles,
                    (SELECT COALESCE(SUM(s.wage),0) FROM staffing_member sm
                      JOIN staff s ON s.id=sm.staff_id WHERE sm.staffing_id=st.id)
                      + COALESCE((SELECT SUM(sa.wage) FROM staffing_agency sa
@@ -6966,13 +6966,26 @@ def day_save(request: Request, date: str, body: dict):
                     ag_cnt = float(r.get("agency_count") or 0)
                     ag_hours = float(r.get("agency_hours") or 0)
                     ag_wage = float(r.get("agency_wage") or 0)
+                # 업무별 인원수 [{role, n}] — 이름·시간 없이 '배합사 3 · OP 2'처럼 (v1.138.0~)
+                roles = []
+                for x in (r.get("roles") or []):
+                    try:
+                        n = float(str(x.get("n") or 0).replace(",", ""))
+                    except (ValueError, AttributeError):
+                        n = 0
+                    role = str((x.get("role") if isinstance(x, dict) else "") or "").strip()[:40]
+                    if n < 0:
+                        raise HTTPException(400, "투입 인원수에 음수는 저장할 수 없습니다")
+                    if role or n > 0:
+                        roles.append({"role": role, "n": n})
                 cur = con.execute("""INSERT INTO staffing
-                    (date, line_id, headcount, agency_count, agency_hours, agency_wage, target_hours, work_hours, stop_reason)
-                    VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (date, line_id, headcount, agency_count, agency_hours, agency_wage, target_hours, work_hours, stop_reason, roles)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
                                   (date, r.get("line_id"), float(r.get("headcount") or 0),
                                    ag_cnt, ag_hours, ag_wage,
                                    float(r.get("target_hours") or 0),
-                                   float(r.get("work_hours") or 0), r.get("stop_reason", "")))
+                                   float(r.get("work_hours") or 0), r.get("stop_reason", ""),
+                                   json.dumps(roles, ensure_ascii=False) if roles else ""))
                 if ags:
                     for i, (h, w, g, pid, astart, aend, abrk, cost, ot, otw) in enumerate(ags):
                         con.execute("INSERT INTO staffing_agency"
@@ -8634,7 +8647,7 @@ AI_HINTS = """업무 용어 → 테이블 안내 (SQLite):
 - 거래처 = partner (type 에 '판매처'·'자재 공급처'·'운송사'·'물류창고' 등이 쉼표로 들어감).
 - 운송비 = freight (date, kind 화물/용차/택배/퀵/직배송, origin 출발지, dest 도착지, carrier_id → partner(운송사),
   courier 택배사 코드(cj 등, carrier_id 대신), vehicle 차량, waybill 운송장, cost 비용(원, 공급가), vat 부가세(원), pay 결제방식).
-- 인원 = staffing (날짜·라인별 headcount, work_hours), staffing_member (직원별 hours → staff), staffing_agency (용역: hours, wage, cost=확정 금액, gender).
+- 인원 = staffing (날짜·라인별 headcount, work_hours, roles=업무별 인원수 JSON [{role,n}]), staffing_member (직원별 hours → staff), staffing_agency (용역: hours, wage, cost=확정 금액, gender).
 - 발주 = purchase_order (date 발주일, due 납기, partner_id/partner_name, closed_at 잔량종결). 품목은 JSON 배열 items
   [{material_id,name,spec,unit,qty,price,recv}] → json_each(purchase_order.items) 와 json_extract(value,'$.qty') 로 펼친다.
 - 이름 조건은 반드시 LIKE '%키워드%' (띄어쓰기·괄호 차이 허용). 예: p.name LIKE '%달광%'."""
@@ -9314,6 +9327,26 @@ def _backfill_pallet_usage():
             _pallet_sync_usage(con, i)
         if ids:
             con.commit()
+    finally:
+        con.close()
+
+
+@app.get("/api/samples")
+def samples_get(request: Request, frm: str = "", to: str = ""):
+    """샘플 생산 기록 — 생산 입력 > 자재 사용 '🧪 샘플 생산'(material_usage: product_id NULL, block 'sample:<제품id>')."""
+    today = dt.date.today()
+    frm = frm or today.replace(day=1).isoformat()
+    to = to or today.isoformat()
+    con = connect()
+    try:
+        out = rows(con.execute("""SELECT mu.date, CAST(SUBSTR(mu.block, 8) AS INTEGER) product_id,
+                COALESCE(p.name, '(삭제된 제품)') product, mu.material_id, COALESCE(m.name, '(삭제된 자재)') material,
+                COALESCE(m.unit, '') unit, COALESCE(m.kind, '') kind, mu.qty
+            FROM material_usage mu LEFT JOIN material m ON m.id=mu.material_id
+            LEFT JOIN product p ON p.id=CAST(SUBSTR(mu.block, 8) AS INTEGER)
+            WHERE mu.product_id IS NULL AND mu.block LIKE 'sample:%' AND mu.qty>0 AND mu.date BETWEEN ? AND ?
+            ORDER BY mu.date DESC, product, CASE WHEN m.kind='raw' THEN 0 ELSE 1 END, m.sort, m.name""", (frm, to)))
+        return {"from": frm, "to": to, "rows": out}
     finally:
         con.close()
 

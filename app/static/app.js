@@ -138,7 +138,7 @@ async function reloadMaster(t) {
 }
 
 /* ── 네비게이션 ─────────────────────── */
-const TITLES = { dash: "대시보드", prod: "생산 현황", workorder: "작업지시서", ship: "출고 현황", invoice: "거래명세서", recv: "미수금", salesrep: "매출 통계", pcard: "거래처 원장", postat: "발주 현황", purchrep: "매입 통계", salesorder: "수주 관리", entry: "일일 입력", entprod: "생산 입력", entship: "출고 입력", entstock: "재고·입고 입력", lot: "LOT 관리", matstat: "자재 현황", sched: "출고 스케줄", prodsched: "생산 스케줄", items: "기준정보 관리", ana: "분석", lookup: "기록 조회", memos: "특이사항", staff: "인원 관리", pnl: "손익 요약", quote: "견적 계산", pallet: "파렛트·빵상자 관리", freight: "운송 현황" };
+const TITLES = { dash: "대시보드", prod: "생산 현황", workorder: "작업지시서", ship: "출고 현황", invoice: "거래명세서", recv: "미수금", salesrep: "매출 통계", pcard: "거래처 원장", postat: "발주 현황", purchrep: "매입 통계", salesorder: "수주 관리", entry: "일일 입력", entprod: "생산 입력", entship: "출고 입력", entstock: "재고·입고 입력", lot: "LOT 관리", matstat: "자재 현황", sched: "출고 스케줄", prodsched: "생산 스케줄", items: "기준정보 관리", ana: "분석", lookup: "기록 조회", memos: "특이사항", staff: "인원 관리", pnl: "손익 요약", quote: "견적 계산", pallet: "파렛트·빵상자 관리", freight: "운송 현황", samples: "샘플 생산" };
 /* 표 검색(필터)은 화면·탭을 옮기면 초기화한다.
    남아 있으면 다른 화면에서 '등록된 항목이 없습니다'만 보여 데이터가 없는 것처럼 오해하게 된다.
    ※ 행 추가용 검색(qaProd 등)은 필터가 아니라 입력칸이므로 대상 아님. */
@@ -186,7 +186,7 @@ $("nav").addEventListener("click", e => {
   $("scrTitle").textContent = TITLES[b.dataset.scr];
   resetSearches();
   const fn = { dash: loadDash, prod: loadProd, ship: loadShip, entprod: openEntry, entship: openEntry, entstock: openEntry, lot: loadLot, items: renderMasters, ana: loadAna, lookup: () => lkCal.render(),
-    postat: loadPoStat, memos: loadMemos, matstat: loadMatStatus, sched: () => { SCHED.kind = "ship"; _schedApplyKindUI(); loadSchedule(); }, prodsched: () => loadProdSched(), invoice: loadInvoice, recv: loadReceivables, salesorder: loadSalesOrders, pcard: loadPCard, pnl: loadPnl, quote: loadQuote, pallet: loadPallet, workorder: loadWorkorder, salesrep: loadSalesRep, purchrep: loadPurchRep, freight: loadFreightRep,
+    postat: loadPoStat, memos: loadMemos, matstat: loadMatStatus, sched: () => { SCHED.kind = "ship"; _schedApplyKindUI(); loadSchedule(); }, prodsched: () => loadProdSched(), invoice: loadInvoice, recv: loadReceivables, salesorder: loadSalesOrders, pcard: loadPCard, pnl: loadPnl, quote: loadQuote, pallet: loadPallet, workorder: loadWorkorder, salesrep: loadSalesRep, purchrep: loadPurchRep, freight: loadFreightRep, samples: loadSamples,
     staff: () => { STAFF.mode = "d"; STAFF.date = todayISO();   // 진입 시 항상 일별·오늘로 초기화
       document.querySelectorAll("#staffTabs button").forEach(x => x.classList.toggle("on", x.dataset.sh === "d"));
       loadStaff(); } }[b.dataset.scr];
@@ -1143,7 +1143,7 @@ async function loadProdReport() {
         if (rs.length === 1) {   // 공정 1개 라인은 한 줄로
           const r = rs[0];
           return `<tr><td><b>${esc(line)}</b>${r.process ? ` <span class="auto" style="font-size:11px">/ ${esc(r.process)}</span>` : ""}</td>
-            <td class="r">${NF(r.headcount)}</td><td class="r">${NF(r.work_hours)}</td>
+            <td class="r">${NF(r.headcount)}${staffRoleTxt(r)}</td><td class="r">${NF(r.work_hours)}</td>
             <td class="r">${PCT(r.work_hours, r.std_hours)}</td>
             <td>${esc(r.stop_reason) || "—"}</td>
             <td class="r">${r.labor != null ? NF(Math.round(r.labor)) : "—"}</td></tr>`;
@@ -1155,7 +1155,7 @@ async function loadProdReport() {
           <td style="font-weight:500">${esc(stops) || "—"}</td>
           <td class="r">${hasLabor ? NF(Math.round(labor)) : "—"}</td></tr>` +
           rs.map(r => `<tr><td class="auto" style="padding-left:24px">└ ${esc(r.process || "공정 미지정")}</td>
-            <td class="r">${NF(r.headcount)}</td><td class="r">${NF(r.work_hours)}</td>
+            <td class="r">${NF(r.headcount)}${staffRoleTxt(r)}</td><td class="r">${NF(r.work_hours)}</td>
             <td class="r auto">${PCT(r.work_hours, r.std_hours)}</td>
             <td class="auto">${esc(r.stop_reason) || ""}</td>
             <td class="r auto">${r.labor != null ? NF(Math.round(r.labor)) : "—"}</td></tr>`).join("");
@@ -1458,7 +1458,10 @@ function mapStaffRow(r) {
     ag = Array.from({ length: n }, () => ({ h: perH || "", w: r.agency_wage ?? "", g: "", pid: null,
       start: "", end: "", brk: "60" }));
   }
+  let roles = [];
+  try { roles = JSON.parse(r.roles || "[]"); } catch (e) { roles = []; }
   return { line_id: r.line_id, headcount: r.headcount,
+    roles: (Array.isArray(roles) ? roles : []).map(x => ({ role: x.role || "", n: x.n ?? "" })),
     agency: ag, agency_wage: r.agency_wage ?? "",
     target_hours: r.target_hours || "", work_hours: r.work_hours, stop_reason: r.stop_reason || "",
     members: JSON.parse(r.members || "[]").map(m => ({ id: m.id, h: m.h || "",
@@ -3681,6 +3684,8 @@ function renderStaff() {
   const _staffKind = {}; (M.staff || []).forEach(s => { _staffKind[s.id] = s.kind; });
   const _assignedFix = new Set();
   (E.staff || []).forEach(r => (r.members || []).forEach(m => { if (_staffKind[m.id] !== "용역") _assignedFix.add(m.id); }));
+  // 업무 이름 자동완성 = 기본 + 이미 쓴 업무
+  if ($("staffRoleDl")) $("staffRoleDl").innerHTML = staffRoleNames().map(x => `<option value="${esc(x)}">`).join("");
   $("eStaff").innerHTML = E.staff.map((r, i) => {
     const line = M.line.find(l => l.id === r.line_id);
     const rate = staffRate(r);
@@ -3730,11 +3735,19 @@ function renderStaff() {
       M.staff.filter(s => _staffActiveOn(s, E.date) && !ids.includes(s.id) && !(s.kind !== "용역" && _assignedFix.has(s.id)))
         .map(s => `<option value="${s.id}">${esc(s.name)}${s.kind === "용역" ? " (용역)" : ""}</option>`).join("") + "</optgroup></select>";
     const named = (r.members || []).length, agency = (r.agency || []).length;
-    const total = named + agency || (Number(r.headcount) || 0);
+    const total = staffTotal(r);
+    // 투입 인원 = 업무별 인원수 (이름·시간 없이). 예전에 이름·시간으로 입력한 기록은 아래 회색 줄로만 보여 주고 그대로 보존(노무비 계산용).
+    const roleChips = (r.roles || []).map((x, k) => `<span class="member-chip" style="gap:4px;">
+        <input class="mini-input" data-rrole="${k}" list="staffRoleDl" value="${esc(x.role || "")}" placeholder="업무" style="width:92px; text-align:left;">
+        <input class="mini-input num" data-rn="${k}" value="${x.n ?? ""}" placeholder="0" style="width:40px;" inputmode="decimal"><span class="auto" style="font-size:11px;">명</span>
+        <button data-rrm="${k}" title="이 업무 삭제">✕</button></span>`).join("");
+    const oldNames = (r.members || []).map(m => (M.staff.find(s => s.id === m.id) || {}).name).filter(Boolean);
+    const oldTxt = (named || agency) ? `<div class="auto" style="font-size:11px; line-height:1.5;" title="예전 방식(이름·시간)으로 입력된 기록 — 노무비 계산에 쓰이므로 그대로 보존됩니다">예전 입력: ${esc(oldNames.join(", "))}${named && agency ? " · " : ""}${agency ? `용역 ${agency}명` : ""}
+        <button class="btn ghost sm" data-oldclr="1" style="padding:0 6px; font-size:10.5px;" title="예전 이름·시간 기록을 지웁니다 (저장하면 반영 — 그날 노무비도 0이 됩니다)">지우기</button></div>` : "";
     return `<tr data-i="${i}">
       <td>${selHtml(M.line, r.line_id, "line_id", "disp")}</td>
-      <td style="white-space:normal; min-width:340px; max-width:560px; width:520px; line-height:2;">${chips}${agChips}${addSel}</td>
-      <td class="r auto" title="정직원 ${named} + 용역 ${agency}">${NF(total)}</td>
+      <td style="white-space:normal; min-width:300px; max-width:560px; width:460px; line-height:2;">${roleChips}<button class="btn ghost sm" data-radd="1">＋ 업무 추가</button>${oldTxt}</td>
+      <td class="r auto" title="업무별 인원 합${named || agency ? ` + 예전 입력 ${named + agency}명` : ""}">${NF(total)}</td>
       <td class="r"><input class="mini-input num" data-f="target_hours" value="${r.target_hours || ""}" style="width:56px"
         placeholder="${line && line.std_hours ? line.std_hours : ""}" title="그날의 목표가동 시간 — 비우면 라인 정상가동시간(${line && line.std_hours ? line.std_hours + "h" : "미설정"}) 사용"></td>
       <td class="r"><input class="mini-input num" data-f="work_hours" value="${r.work_hours || ""}" style="width:56px"></td>
@@ -3745,7 +3758,44 @@ function renderStaff() {
 }
 
 // addProd/addShip/addMat/addMatIn 버튼은 아래 wireQuickAdd가 연결 (검색어 있으면 그 항목으로, 없으면 빈 행)
-$("addStaff").onclick = () => { mustDate() && (E.staff.push({ line_id: null, headcount: "", agency: [], agency_wage: "", target_hours: "", work_hours: "", stop_reason: "", members: [] }), renderStaff()); };
+$("addStaff").onclick = () => { mustDate() && (E.staff.push({ line_id: null, headcount: "", roles: [{ role: "", n: "" }], agency: [], agency_wage: "", target_hours: "", work_hours: "", stop_reason: "", members: [] }), renderStaff()); };
+// 인원수 = 업무별 인원 합 + (예전 방식) 이름 입력 인원 + 용역
+function staffRoleSum(r) { return (r.roles || []).reduce((a, x) => a + (Number(String(x.n ?? "").replace(/,/g, "")) || 0), 0); }
+function staffTotal(r) {
+  const old = (r.members || []).length + (r.agency || []).length, rs = staffRoleSum(r);
+  return rs + old || ((r.roles || []).length ? 0 : (Number(r.headcount) || 0));
+}
+const STAFF_ROLE_DEF = ["배합사", "OP", "성형", "포장", "검수", "세척"];
+let _staffRoleSeen = [];
+function staffRoleNames() {
+  try { _staffRoleSeen = JSON.parse(localStorage.getItem("staffRoleSeen") || "[]"); } catch (e) { }
+  const cur = (E.staff || []).flatMap(r => (r.roles || []).map(x => (x.role || "").trim())).filter(Boolean);
+  return [...new Set(STAFF_ROLE_DEF.concat(_staffRoleSeen, cur))];
+}
+function staffRoleRemember() {
+  const cur = (E.staff || []).flatMap(r => (r.roles || []).map(x => (x.role || "").trim())).filter(Boolean);
+  try { localStorage.setItem("staffRoleSeen", JSON.stringify([...new Set(_staffRoleSeen.concat(cur))].slice(-40))); } catch (e) { }
+}
+// 업무·인원수 입력 (재렌더 없이 값만 — 포커스 유지) / ＋ 업무 추가 / ✕ / 예전 기록 지우기
+$("eStaff").addEventListener("input", e => {
+  const ds = e.target.dataset; if (ds.rrole == null && ds.rn == null) return;
+  const tr = e.target.closest("tr[data-i]"); if (!tr) return;
+  const row = E.staff[+tr.dataset.i], x = (row.roles || [])[+(ds.rrole ?? ds.rn)]; if (!x) return;
+  if (ds.rrole != null) x.role = e.target.value; else x.n = e.target.value;
+  tr.cells[2].textContent = NF(staffTotal(row));
+});
+$("eStaff").addEventListener("click", e => {
+  const tr = e.target.closest("tr[data-i]"); if (!tr) return;
+  const row = E.staff[+tr.dataset.i];
+  if (e.target.closest("[data-radd]")) { row.roles = (row.roles || []).concat({ role: "", n: "" }); renderStaff();
+    const ins = $("eStaff").querySelectorAll(`tr[data-i="${tr.dataset.i}"] [data-rrole]`); if (ins.length) ins[ins.length - 1].focus(); return; }
+  const rm = e.target.closest("[data-rrm]");
+  if (rm) { row.roles = (row.roles || []).filter((_, k) => k !== +rm.dataset.rrm); renderStaff(); return; }
+  if (e.target.closest("[data-oldclr]")) {
+    if (!confirm("이 라인의 예전 이름·시간 기록을 지울까요?\n저장하면 반영되고, 그날 이 라인의 노무비는 0이 됩니다.")) return;
+    row.members = []; row.agency = []; renderStaff(); return;
+  }
+});
 // 칩의 개인별 투입 시간 입력 (data-mh=정직원 / data-ah=용역 — 재렌더 없이 값만 갱신해 포커스 유지)
 // ── 전체 시간 툴바: 출근·퇴근·휴게를 모든 인원(또는 시간 없는 인원)에 한 번에 적용 ──
 (function _staffBulkInit() {
@@ -4017,8 +4067,7 @@ wireEntryTable("eMat", () => E.mat, renderMat, (tr, row) => {
     : '<span class="auto">—</span>';
 });
 wireEntryTable("eStaff", () => E.staff, renderStaff, (tr, row) => {
-  const named = (row.members || []).length, agency = (row.agency || []).length;
-  tr.cells[2].textContent = NF(named + agency || (Number(row.headcount) || 0));   // 인원수 = 정직원 + 용역
+  tr.cells[2].textContent = NF(staffTotal(row));   // 인원수 = 업무별 인원 합 (+ 예전 이름·용역 입력)
   tr.cells[5].textContent = staffRate(row);   // 가동률 = 실가동 ÷ (목표가동 || 라인 정상가동)
 });
 
@@ -4185,8 +4234,11 @@ function buildShipBody() {
   };
 }
 function STAFF_BODY() {
+  staffRoleRemember();
   return E.staff.filter(r => r.line_id).map(r => ({ ...r,
-      headcount: (r.members || []).length,
+      roles: (r.roles || []).map(x => ({ role: (x.role || "").trim(), n: Number(String(x.n ?? "").replace(/,/g, "")) || 0 }))
+        .filter(x => x.role || x.n > 0),
+      headcount: (r.members || []).length + staffRoleSum(r),   // 정직원(예전 입력) + 업무별 인원 — 용역은 agency_count로 따로
       // 용역 = 개인별 [시간, 시급, 성별, 업체] — 서버가 상세 저장 + 집계(가중평균 시급) 계산
       agency: (r.agency || []).map(a => ({
         h: Number(String(a.h ?? "").replace(/,/g, "")) || 0,
@@ -15712,3 +15764,86 @@ document.addEventListener("change", e => {
   box.querySelectorAll("[data-ctr]").forEach(x => { if (x !== c) x.checked = false; });
   const h = box.querySelector('[data-mf="is_pallet"]'); if (h) h.value = c.checked ? c.dataset.ctr : "0";
 });
+
+// 생산 현황 인원 칸 — 업무별 인원 내역 (예: 배합사 3 · OP 2)
+function staffRoleTxt(r) {
+  let a = []; try { a = JSON.parse(r.roles || "[]"); } catch (e) { a = []; }
+  a = (Array.isArray(a) ? a : []).filter(x => x && (x.role || Number(x.n) > 0));
+  return a.length ? ` <span class="auto" style="font-size:11px; font-weight:500;">(${a.map(x => `${esc(x.role || "업무")} ${NF(Number(x.n) || 0)}`).join(" · ")})</span>` : "";
+}
+
+// ── 샘플 생산 — 생산 입력 › 자재 사용 '🧪 샘플 생산' 기록만 모아 보기 ──────────────
+const SMP = { data: null, tab: "detail" };
+function loadSamples() {
+  if (!$("smFrom").value || !$("smTo").value) { const [f, t] = quickPeriod("this"); $("smFrom").value = f; $("smTo").value = t; }
+  smQuery();
+}
+async function smQuery() {
+  QPMARK.sm?.();
+  let d; try { d = await api(`/api/samples?frm=${$("smFrom").value}&to=${$("smTo").value}`); } catch (e) { return; }
+  SMP.data = d; renderSamples();
+}
+function renderSamples() {
+  const d = SMP.data; if (!d) return;
+  const admin = canM("mat_amt");
+  const price = r => { const m = materialById(r.material_id); return m && m.unit_price > 0 ? m.unit_price : 0; };
+  const amt = r => price(r) * (Number(r.qty) || 0);
+  $("smProdDl").innerHTML = [...new Set(d.rows.map(r => r.product))].sort((a, b) => a.localeCompare(b, "ko")).map(x => `<option value="${esc(x)}">`).join("");
+  const pq = $("smProd").value.trim();
+  const list = d.rows.filter(r => !pq || r.product.includes(pq));
+  const sessions = new Set(list.map(r => r.date + "|" + r.product_id));
+  const total = list.reduce((a, r) => a + amt(r), 0);
+  const miss = list.filter(r => !price(r)).length;
+  $("smSummary").innerHTML = `기간 ${esc(d.from)} ~ ${esc(d.to)}${pq ? ` · 제품 '${esc(pq)}'` : ""} · 샘플 <span style="color:#1f5fd6">${NF(sessions.size)}건</span> (${NF(new Set(list.map(r => r.date)).size)}일 · 제품 ${NF(new Set(list.map(r => r.product_id)).size)}종) · 자재 ${NF(list.length)}줄`
+    + (admin ? ` · 자재비 <b>₩${NF(Math.round(total))}</b>${miss ? ` <span class="auto" style="font-weight:500;">(단가 미입력 ${miss}줄 제외)</span>` : ""}` : "");
+  const empty = n => `<tr><td colspan="${n}" class="auto" style="padding:16px; text-align:center;">조건에 맞는 샘플 기록이 없습니다 — 생산 입력 › 자재 사용의 '🧪 샘플 생산'에서 입력합니다</td></tr>`;
+  const kc = r => r.kind ? `<span class="kchip kchip-${r.kind}">${kindKo(r.kind)}</span> ` : "";
+  if (SMP.tab === "detail") {
+    $("smHead").innerHTML = `<tr><th>일자</th><th>샘플 제품</th><th>자재</th><th class="r">사용량</th><th>단위</th>${admin ? '<th class="r">금액(원)</th>' : ""}</tr>`;
+    let prev = "";
+    const groups = {}; list.forEach(r => { const k = r.date + "|" + r.product_id; (groups[k] = groups[k] || []).push(r); });
+    $("smBody").innerHTML = Object.values(groups).map(rs => {
+      const g = rs[0], first = g.date !== prev; prev = g.date;
+      const gsum = rs.reduce((a, r) => a + amt(r), 0);
+      return rs.map((r, i) => `<tr${i === 0 ? ` style="border-top:${first ? 2 : 1}px solid var(--line);"` : ""}>
+        <td style="white-space:nowrap;">${i === 0 ? `<button class="uselink num" data-smday="${esc(r.date)}" title="클릭하면 이 날짜의 생산 입력으로 이동합니다"${first ? "" : ' style="color:var(--faint);"'}>${esc(r.date)} (${dowOf(r.date)})</button>` : ""}</td>
+        <td>${i === 0 ? `<b>${esc(r.product)}</b>` : ""}</td>
+        <td>${kc(r)}${esc(r.material)}</td><td class="r">${NF(r.qty)}</td><td class="auto">${esc(r.unit)}</td>
+        ${admin ? `<td class="r">${price(r) ? NF(Math.round(amt(r))) : '<span class="auto">단가 미입력</span>'}</td>` : ""}</tr>`).join("")
+        + (admin && rs.length > 1 ? `<tr><td></td><td></td><td class="auto" colspan="3" style="text-align:right; font-size:12px;">${esc(g.product)} 샘플 자재비</td><td class="r" style="font-weight:700;">${NF(Math.round(gsum))}</td></tr>` : "");
+    }).join("") + (list.length && admin ? `<tr style="background:var(--bg); font-weight:800;"><td colspan="5">합계 ${NF(sessions.size)}건</td><td class="r">${NF(Math.round(total))}</td></tr>` : "") || empty(admin ? 6 : 5);
+  } else if (SMP.tab === "product") {
+    $("smHead").innerHTML = `<tr><th>샘플 제품</th><th class="r">샘플 횟수</th><th>샘플 날짜</th><th class="r">자재 종류</th>${admin ? '<th class="r">자재비(원)</th>' : ""}</tr>`;
+    const by = {}; list.forEach(r => { const g = by[r.product_id] = by[r.product_id] || { name: r.product, dates: new Set(), mats: new Set(), amt: 0 }; g.dates.add(r.date); g.mats.add(r.material_id); g.amt += amt(r); });
+    const rows = Object.entries(by).sort((a, b) => b[1].dates.size - a[1].dates.size || a[1].name.localeCompare(b[1].name, "ko"));
+    $("smBody").innerHTML = rows.map(([pid, g]) => `<tr><td><button class="uselink" data-smpick="${esc(g.name)}" title="이 제품만 일자별로 보기"><b>${esc(g.name)}</b></button></td>
+      <td class="r">${NF(g.dates.size)}</td><td class="auto" style="white-space:normal;">${[...g.dates].sort().map(x => x.slice(5)).join(", ")}</td><td class="r">${NF(g.mats.size)}</td>
+      ${admin ? `<td class="r">${NF(Math.round(g.amt))}</td>` : ""}</tr>`).join("")
+      + (rows.length && admin ? `<tr style="background:var(--bg); font-weight:800;"><td colspan="4">합계</td><td class="r">${NF(Math.round(total))}</td></tr>` : "") || empty(admin ? 5 : 4);
+  } else {
+    $("smHead").innerHTML = `<tr><th>자재</th><th class="r">총 사용량</th><th>단위</th><th class="r">사용 횟수</th>${admin ? '<th class="r">금액(원)</th>' : ""}</tr>`;
+    const by = {}; list.forEach(r => { const g = by[r.material_id] = by[r.material_id] || { r, qty: 0, n: 0, amt: 0 }; g.qty += Number(r.qty) || 0; g.n++; g.amt += amt(r); });
+    const rows = Object.values(by).sort((a, b) => (a.r.kind === "raw" ? 0 : 1) - (b.r.kind === "raw" ? 0 : 1) || b.amt - a.amt || a.r.material.localeCompare(b.r.material, "ko"));
+    $("smBody").innerHTML = rows.map(g => `<tr><td>${kc(g.r)}${esc(g.r.material)}</td><td class="r">${NF(Math.round(g.qty * 1000) / 1000)}</td><td class="auto">${esc(g.r.unit)}</td><td class="r">${NF(g.n)}</td>
+      ${admin ? `<td class="r">${price(g.r) ? NF(Math.round(g.amt)) : '<span class="auto">단가 미입력</span>'}</td>` : ""}</tr>`).join("")
+      + (rows.length && admin ? `<tr style="background:var(--bg); font-weight:800;"><td colspan="4">합계</td><td class="r">${NF(Math.round(total))}</td></tr>` : "") || empty(admin ? 5 : 4);
+  }
+}
+$("smTabs").addEventListener("click", e => {
+  const b = e.target.closest("[data-smtab]"); if (!b) return;
+  SMP.tab = b.dataset.smtab; [...$("smTabs").children].forEach(x => x.classList.toggle("on", x === b)); renderSamples();
+});
+$("smLoad").onclick = smQuery;
+["input", "change"].forEach(ev => $("smProd").addEventListener(ev, renderSamples));
+$("smClear").onclick = () => { $("smProd").value = ""; renderSamples(); };
+$("smCsv").onclick = () => tableToCsv($("smHead"), $("smBody"), csvName("샘플생산_" + SMP.tab, todayISO()));
+$("smBody").addEventListener("click", e => {
+  const day = e.target.closest("[data-smday]");
+  if (day) { gotoEntryProd(day.dataset.smday); return; }
+  const p = e.target.closest("[data-smpick]");
+  if (p) { $("smProd").value = p.dataset.smpick; SMP.tab = "detail"; [...$("smTabs").children].forEach(x => x.classList.toggle("on", x.dataset.smtab === "detail")); renderSamples(); }
+});
+function gotoEntryProd(date) {
+  entryNavBtn("prod").click();
+  entryCal.ym = date.slice(0, 7); entryCal.sel = date; entryCal.render(); loadDay(date);
+}

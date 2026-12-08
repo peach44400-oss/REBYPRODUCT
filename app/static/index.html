@@ -832,6 +832,10 @@
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 10.5V8m2.5 2.5V5.5m2.5 5V7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
         <em>생산 현황</em>
       </button>
+      <button data-scr="samples" title="샘플 생산 — 생산 입력 › 자재 사용의 '🧪 샘플 생산' 기록만 모아 보기 (제품별·자재별)">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6 2h4M6.5 2v4.2L3 12.6A1 1 0 0 0 3.9 14h8.2a1 1 0 0 0 .9-1.4L9.5 6.2V2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.6 10h6.8" stroke="currentColor" stroke-width="1.2"/></svg>
+        <em>샘플 생산</em>
+      </button>
       <div class="nav-subsep" data-subgrp="week"><span>주간 스케줄</span><svg class="chev" width="10" height="10" viewBox="0 0 16 16" fill="none"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
       <div class="nav-subgrp" data-subgrp="week">
       <button data-scr="sched" title="출고 스케줄 — 제품군별 발주량·소비기한·거래처를 한 주 단위로 편집하고 가로로 예쁘게 인쇄">
@@ -1425,6 +1429,34 @@
     </section>
 
     <!-- 매입 통계 -->
+    <section class="screen" id="scr-samples">
+      <div class="card">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <h2 style="margin:0;">🧪 샘플 생산</h2>
+          <span class="auto" style="font-size:12px;">생산 입력 › 자재 사용의 '🧪 샘플 생산' 기록만 모아 봅니다 · 입력·수정은 생산 입력에서 (날짜를 누르면 이동)</span>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:12px;">
+          <label style="font-size:13px;">기간
+            <input type="date" id="smFrom" class="inp sm" style="margin-left:5px;"><span>~</span><input type="date" id="smTo" class="inp sm"></label>
+          <button class="btn primary sm" id="smLoad">조회</button>
+          <span class="qper" data-qper="sm" style="display:inline-flex; gap:4px;" title="기간 빠른 선택 — 누르면 바로 조회">
+            <button class="btn ghost sm" data-q="this">이번 달</button><button class="btn ghost sm" data-q="prev">전월</button><button class="btn ghost sm" data-q="year">올해</button></span>
+          <div class="tabs" id="smTabs" style="border-bottom:0; margin:0 0 0 6px;">
+            <button class="on" data-smtab="detail">일자별</button>
+            <button data-smtab="product">제품별</button>
+            <button data-smtab="material">자재별</button>
+          </div>
+          <input id="smProd" class="inp sm" list="smProdDl" placeholder="🔍 제품 (전체)" autocomplete="off" style="min-width:170px; margin-left:6px;">
+          <datalist id="smProdDl"></datalist>
+          <button class="btn ghost sm" id="smClear" title="필터 지우기">✕</button>
+          <button class="btn ghost sm" id="smCsv" style="margin-left:auto;">📄 엑셀(CSV)</button>
+        </div>
+        <div id="smSummary" style="margin:12px 0; font-weight:700;"></div>
+        <div class="tbl-wrap"><table>
+          <thead id="smHead"></thead><tbody class="num" id="smBody"></tbody>
+        </table></div>
+      </div>
+    </section>
     <section class="screen" id="scr-freight">
       <div class="card">
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -1661,8 +1693,9 @@
             <button class="btn primary" id="btnSaveShip">출고 입력 저장</button>
           </div>
           <div class="card" data-esec="prod">
-            <h2>인원 · 가동 <span class="sub">가동률 = 실가동 ÷ 라인 정상가동시간 · 정직원은 이름 선택, 용역은 [＋ 용역]으로 추가</span></h2>
-            <div id="staffBulk" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:2px 0 10px; padding:7px 10px; background:#f6f6f4; border:1px solid var(--line); border-radius:8px; font-size:12px;">
+            <h2>인원 · 가동 <span class="sub">가동률 = 실가동 ÷ 라인 정상가동시간 · 투입 인원 = 업무별 인원수 (예: 배합사 3 · OP 2 · 포장 4)</span></h2>
+            <datalist id="staffRoleDl"></datalist>
+            <div id="staffBulk" style="display:none !important; align-items:center; gap:6px; flex-wrap:wrap; margin:2px 0 10px; padding:7px 10px; background:#f6f6f4; border:1px solid var(--line); border-radius:8px; font-size:12px;">
               <b>⏱ 전체 시간</b>
               <span class="auto">출근</span><select class="mini-sel" id="bulkSh"></select><span class="auto">:</span><select class="mini-sel" id="bulkSm"></select>
               <span class="auto" style="margin-left:4px;">~ 퇴근</span><select class="mini-sel" id="bulkEh"></select><span class="auto">:</span><select class="mini-sel" id="bulkEm"></select>
@@ -1672,7 +1705,7 @@
               <span class="auto" id="bulkHint" style="font-size:11px;"></span>
             </div>
             <div class="tbl-wrap"><table>
-              <thead><tr><th>라인/공정</th><th>투입 인원</th><th class="r">인원수</th><th class="r">목표가동(h)</th><th class="r">실가동(h)</th><th class="r">가동률</th><th>정지사유</th><th></th></tr></thead>
+              <thead><tr><th>라인/공정</th><th>투입 인원 <span class="auto" style="font-weight:500;">(업무 · 인원수)</span></th><th class="r">인원수</th><th class="r">목표가동(h)</th><th class="r">실가동(h)</th><th class="r">가동률</th><th>정지사유</th><th></th></tr></thead>
               <tbody class="num" id="eStaff"></tbody>
             </table></div>
             <div class="draft-foot"><button class="btn sm" id="addStaff">+ 라인 행 추가</button></div>

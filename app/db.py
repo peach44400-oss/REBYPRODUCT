@@ -974,6 +974,9 @@ def init_db() -> None:
         con.execute("ALTER TABLE staffing ADD COLUMN target_hours REAL DEFAULT 0")
     if "agency_count" not in stcols:
         con.execute("ALTER TABLE staffing ADD COLUMN agency_count REAL DEFAULT 0")
+    # 투입 인원 = 업무별 인원수 JSON [{"role": "배합사", "n": 3}, …] (v1.138.0~ — 이름·시간 대신)
+    if "roles" not in stcols:
+        con.execute("ALTER TABLE staffing ADD COLUMN roles TEXT DEFAULT ''")
     if "agency_hours" not in stcols:
         con.execute("ALTER TABLE staffing ADD COLUMN agency_hours REAL DEFAULT 0")
     if "agency_wage" not in stcols:
