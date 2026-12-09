@@ -43,7 +43,7 @@ CHAT_DIR.mkdir(exist_ok=True)
 BACKUP_DIR = DATA_BASE / "백업"          # DB 자동/수동 백업
 
 # ── 앱 버전 & 자동 업데이트 ────────────────────────────
-APP_VERSION = "1.138.0"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
+APP_VERSION = "1.139.0"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
 # 업데이트 진행 상태 — 관리자가 업데이트를 시작하면 True. 접속자 폴링(presence)이 이 값을 받아 화면에 안내한다.
 _UPDATE_STATE = {"updating": False, "version": ""}
 # 새 버전 정보(version.json)를 읽어올 주소.
@@ -6753,30 +6753,35 @@ def day_save(request: Request, date: str, body: dict):
             for r in body.get("shipment", []):
                 if not r.get("product_id") or not r.get("qty"):
                     continue
-                try:
-                    pq = float(str(r.get("pallet_qty") or 0).replace(",", ""))
-                except ValueError:
-                    pq = 0
-                if pq < 0:
-                    raise HTTPException(400, "파렛트·빵상자 수량에 음수는 저장할 수 없습니다")
-                pmid = r.get("pallet_mid") or None
-                if pq > 0 and not pmid:
-                    raise HTTPException(400, "출고 행의 파렛트·빵상자 종류를 골라주세요")
-                if pq > 0:
-                    new_pl.append(con.execute("""INSERT INTO pallet_move(date, kind, material_id, partner_id, qty, note, created_by, src)
-                        VALUES(?, 'out', ?, ?, ?, '', ?, 'ship')""",
-                        (date, pmid, r.get("partner_id"), pq, request.state.user.get("username", ""))).lastrowid)
+                # 파렛트(pallet_*)와 빵상자(box_*)는 한 출고 행에 각각 따로 — 둘 다 pallet_move(src='ship')로 기록·재고 차감
+                def _ctr(qk, mk, label):
+                    try:
+                        q = float(str(r.get(qk) or 0).replace(",", ""))
+                    except ValueError:
+                        q = 0
+                    if q < 0:
+                        raise HTTPException(400, f"{label} 수량에 음수는 저장할 수 없습니다")
+                    mid_ = r.get(mk) or None
+                    if q > 0 and not mid_:
+                        raise HTTPException(400, f"출고 행의 {label} 종류를 골라주세요")
+                    if q > 0:
+                        new_pl.append(con.execute("""INSERT INTO pallet_move(date, kind, material_id, partner_id, qty, note, created_by, src)
+                            VALUES(?, 'out', ?, ?, ?, '', ?, 'ship')""",
+                            (date, mid_, r.get("partner_id"), q, request.state.user.get("username", ""))).lastrowid)
+                    return q, mid_
+                pq, pmid = _ctr("pallet_qty", "pallet_mid", "파렛트")
+                bq, bmid = _ctr("box_qty", "box_mid", "빵상자")
                 # 판매 단가 스냅샷: 거래처별 단가 > 제품 기본 단가.
                 # 저장 시점 값을 박아두어 나중에 단가를 바꿔도 과거 출고 금액이 변하지 않는다.
                 price = con.execute("""SELECT COALESCE(
                     (SELECT price FROM product_price WHERE product_id=? AND partner_id=? AND price>0),
                     (SELECT unit_price FROM product WHERE id=?), 0)""",
                     (r["product_id"], r.get("partner_id"), r["product_id"])).fetchone()[0]
-                con.execute("INSERT INTO shipment(date,product_id,partner_id,qty,prod_date,expiry,lot_no,unit_price,pallet_qty,pallet_mid)"
-                            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                con.execute("INSERT INTO shipment(date,product_id,partner_id,qty,prod_date,expiry,lot_no,unit_price,pallet_qty,pallet_mid,box_qty,box_mid)"
+                            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                             (date, r["product_id"], r.get("partner_id"), float(r["qty"]),
                              r.get("prod_date") or "", r.get("expiry") or "", int(r.get("lot_no") or 0),
-                             float(price or 0), pq, pmid if pq > 0 else None))
+                             float(price or 0), pq, pmid if pq > 0 else None, bq, bmid if bq > 0 else None))
             for pl_id, pl_mid, pl_date in old_pl:
                 _pallet_sync_usage(con, pl_id, (pl_mid, pl_date))
             for pl_id in new_pl:

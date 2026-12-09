@@ -935,6 +935,11 @@ def init_db() -> None:
         con.execute("ALTER TABLE shipment ADD COLUMN pallet_qty REAL DEFAULT 0")
     if "pallet_mid" not in scols:
         con.execute("ALTER TABLE shipment ADD COLUMN pallet_mid INTEGER")
+    # 출고 행의 빵상자 (파렛트와 따로 — v1.139.0~). 저장 시 pallet_move(src='ship')로 기록돼 빵상자 재고 차감
+    if "box_qty" not in scols:
+        con.execute("ALTER TABLE shipment ADD COLUMN box_qty REAL DEFAULT 0")
+    if "box_mid" not in scols:
+        con.execute("ALTER TABLE shipment ADD COLUMN box_mid INTEGER")
     if "src" not in [r[1] for r in con.execute("PRAGMA table_info(pallet_move)")]:
         con.execute("ALTER TABLE pallet_move ADD COLUMN src TEXT DEFAULT ''")
     # 입고 없는 재고의 제조일자 수동 입력 — material_expiry에 made 컬럼 보강
