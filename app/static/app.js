@@ -1507,7 +1507,7 @@ async function loadDay(date) {
   E.usage = (d.usage || []).filter(u => !/^(semi|pallet):/.test(String(u.block || "")))   // 반제품 원재료 소비·파렛트 출고(서버 보관)는 화면 사용 목록에 안 넣음 → 저장 때 되돌아가 이중 차감되지 않게
     .map(u => ({ product_id: u.product_id, material_id: u.material_id, qty: u.qty, block: u.block || "" }));
   E.uratio = {};   // 이 날짜에서 '배합 선택'으로 적용한 배율 (표시 유지용)
-  E.samples = []; E.sampleQty = {};   // 샘플 생산 — 추가했지만 아직 자재가 없는 제품 · 샘플 수량(채우기용)
+  E.samples = []; E.sampleQty = {}; E.sampleKg = {};   // 샘플 생산 — 추가했지만 아직 자재가 없는 제품 · 샘플 수량(채우기용)
   E.uSrc = {};     // "pid|block" → {srcPid, srcBlock} — 다른 제품 배합을 가져와 쓰는 블록
   E.staff = d.staffing.map(mapStaffRow);
   E.prevStock = d.prev_stock; E.prevMaterials = d.prev_materials; E.prevDate = d.prev_date;
@@ -1733,10 +1733,13 @@ function usageGroupHtml(pid, title, sub, buttons, addBar, sampleBlk) {
       const prodRow = pid != null ? E.prod.find(x => x.product_id === pid) : null;
       const qtyTip = isCountMat(m) && prodRow
         ? `개수 자재 자동 계산: 생산(분배) 수량 ÷ 개입수 ${NF(m.pack_count)} (올림)` : "";
+      // 샘플 그룹 g 입력: kg 자재는 g로 보여 주고 입력값 ÷ 1000으로 저장
+      const toG = sampleBlk && sampleInG(sampleKeyOf(sampleBlk)) && String(m.unit || "").toLowerCase() === "kg";
+      const qv = toG ? (u.qty === "" || u.qty == null ? "" : (isFinite(Number(u.qty)) ? String(Math.round(Number(u.qty) * 1e6) / 1e3) : u.qty)) : (u.qty ?? "");
       return `<tr data-ui="${ui}">
         <td style="display:flex; align-items:center; gap:4px;">${kc}${matSel(u.material_id, 'data-uf="material_id"', NEWMAT_OPTS, "nm", true)}${pchip}</td>
-        <td class="r"><input class="mini-input num" data-uf="qty" value="${u.qty ?? ""}" ${qtyTip ? `title="${qtyTip}"` : ""}></td>
-        <td class="auto">${esc(m.unit || "")}</td>
+        <td class="r"><input class="mini-input num" data-uf="qty" ${toG ? 'data-ug="1"' : ""} value="${esc(String(qv))}" ${qtyTip ? `title="${qtyTip}"` : (toG ? 'title="g로 입력 — 저장은 kg로 자동 환산"' : "")}></td>
+        <td class="auto">${toG ? '<b style="color:#B45309;">g</b>' : esc(m.unit || "")}</td>
         ${admin ? `<td class="r auto" ${amt != null ? `title="사용량 ${NF(u.qty)} × 단가 ${NF(m.unit_price)}원"` : ""}>${amt != null ? NF(Math.round(amt)) : (Number(u.qty) > 0 ? '<span class="auto">단가 미입력</span>' : "—")}</td>` : ""}
         <td><button class="btn ghost sm" data-udel>삭제</button></td></tr>`;
     };
@@ -1801,38 +1804,56 @@ function usageGroupHtml(pid, title, sub, buttons, addBar, sampleBlk) {
    [＋ 샘플 추가]로 제품을 고르면 그 제품 배합비의 원·부자재가 전부 나오고, 사용량을 적거나 '샘플 수량'으로 자동 채운다.
    사용량을 안 적은(빈·0) 행은 저장하지 않는다. */
 const isSampleBlk = b => String(b || "").startsWith("sample:");
-function samplePids() {
+// 샘플 키 = 등록 제품 id("12") 또는 직접 입력 이름("t:초코 신제품"). block = 'sample:' + 키
+const sampleKeyOf = blk => String(blk || "").slice(7);
+const sampleIsFree = key => String(key).startsWith("t:");
+const sampleName = key => sampleIsFree(key) ? String(key).slice(2) : ((productById(+key) || {}).name || "(삭제된 제품)");
+function sampleKeys() {
   const out = [];
-  (E.usage || []).forEach(u => { if (u.product_id == null && isSampleBlk(u.block)) { const p = +String(u.block).slice(7); if (p && !out.includes(p)) out.push(p); } });
-  (E.samples || []).forEach(p => { if (!out.includes(p)) out.push(p); });
+  (E.usage || []).forEach(u => { if (u.product_id == null && isSampleBlk(u.block)) { const k = sampleKeyOf(u.block); if (k && !out.includes(k)) out.push(k); } });
+  (E.samples || []).forEach(k => { if (!out.includes(k)) out.push(k); });
   return out;
 }
+// 샘플은 g로 적는 경우가 많아 kg 자재도 기본 g로 입력·표시 (저장은 자재 재고 단위 kg로 환산) — 그룹마다 [g ⇄ kg] 전환
+const sampleInG = key => !((E.sampleKg || {})[key]);
 function sampleSectionHtml() {
-  const pids = samplePids();
+  const keys = sampleKeys();
   const prods = (M.product || []).filter(p => !p.is_semi && p.status !== "단종");
-  const groups = pids.map(pid => {
-    const p = productById(pid), blk = "sample:" + pid, sq = (E.sampleQty || {})[pid] ?? "";
-    const btns = `<span class="auto" style="font-size:12px;">샘플 수량</span>
-      <input class="mini-input num" data-sampleqty="${pid}" value="${esc(sq)}" placeholder="개" style="width:64px;" title="만든 샘플 개수 — [배합비대로 채우기]를 누르면 배합비 비율로 사용량을 계산해 넣습니다">
-      <button class="btn ghost sm" data-samplefill="${pid}" title="샘플 수량 × 배합비로 원재료 사용량, 개수 자재는 ÷ 개입수(올림)로 채웁니다 — 직접 고쳐도 됩니다">배합비대로 채우기</button>
-      <button class="btn ghost sm" data-sampledel="${pid}" style="color:var(--crit);">샘플 삭제</button>`;
-    return usageGroupHtml(null, `🧪 샘플 — ${esc(p ? p.name : "(삭제된 제품)")}`, "생산·재고엔 안 들어가고 자재만 차감", btns, true, blk);
+  const groups = keys.map(key => {
+    const free = sampleIsFree(key), sq = (E.sampleQty || {})[key] ?? "", g = sampleInG(key);
+    const btns = (free ? "" : `<span class="auto" style="font-size:12px;">샘플 수량</span>
+      <input class="mini-input num" data-sampleqty="${esc(key)}" value="${esc(sq)}" placeholder="개" style="width:64px;" title="만든 샘플 개수 — [배합비대로 채우기]를 누르면 배합비 비율로 사용량을 계산해 넣습니다">
+      <button class="btn ghost sm" data-samplefill="${esc(key)}" title="샘플 수량 × 배합비로 원재료 사용량, 개수 자재는 ÷ 개입수(올림)로 채웁니다 — 직접 고쳐도 됩니다">배합비대로 채우기</button>`)
+      + `<button class="btn ghost sm" data-sampleunit="${esc(key)}" title="kg 자재의 사용량을 ${g ? "kg" : "g"}로 바꿔 입력합니다 (저장은 자동 환산)">⚖ ${g ? "g 입력 → kg로" : "kg 입력 → g로"}</button>
+      <button class="btn ghost sm" data-sampledel="${esc(key)}" style="color:var(--crit);">샘플 삭제</button>`;
+    return usageGroupHtml(null, `🧪 샘플 — ${esc(sampleName(key))}${free ? ' <span class="chip cat" style="font-size:10px;">직접 입력</span>' : ""}`,
+      g ? "kg 자재는 g로 입력 · 자재만 차감" : "생산·재고엔 안 들어가고 자재만 차감", btns, true, "sample:" + key);
   }).join("");
   return `<div class="ugroup" style="border-style:dashed;">
     <div class="ughead"><span class="uno">🧪 샘플 생산</span>
-      <span class="auto">샘플로 만든 제품의 원·부자재 사용 — 제품을 고르면 배합비의 원·부자재가 전부 나옵니다 (사용량 적은 것만 저장)</span></div>
+      <span class="auto">샘플로 만든 제품의 원·부자재 사용 — 등록 제품을 고르면 배합비의 원·부자재가 전부 나오고, 없는 이름은 직접 입력해 자재를 추가합니다 (사용량 적은 것만 저장)</span></div>
     <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:6px 10px 10px;">
-      <select id="eSampleSel" class="mini-sel" style="min-width:220px;"><option value="">— 샘플 제품 선택 —</option>${prods.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select>
+      <input id="eSampleName" class="mini-input" list="eSampleDl" placeholder="🔍 제품 선택 또는 직접 입력" autocomplete="off" style="min-width:260px; text-align:left;">
+      <datalist id="eSampleDl">${prods.map(p => `<option value="${esc(p.name)}">`).join("")}</datalist>
       <button class="btn sm" data-sampleadd="1">＋ 샘플 추가</button>
+      <span class="auto" style="font-size:11.5px;">목록에 없는 이름을 쓰면 '직접 입력' 샘플로 추가됩니다</span>
     </div></div>` + groups;
 }
-async function sampleAdd(pid) {
+async function sampleAddByName(name) {
+  name = String(name || "").trim();
+  if (!name) { toast("샘플 제품을 고르거나 이름을 입력하세요"); return; }
+  const p = (M.product || []).find(x => x.name === name);
+  const key = p ? String(p.id) : "t:" + name.slice(0, 40);
+  if (sampleKeys().includes(key)) { toast(`'${sampleName(key)}' 샘플이 이미 있습니다`); return; }
+  E.samples = E.samples || []; E.samples.push(key);
+  if (!p) {   // 직접 입력 — 배합비 없음, 아래 검색으로 자재 추가
+    renderUsage();
+    toast(`🧪 '${name}' 샘플(직접 입력)을 추가했습니다 — 아래 검색칸으로 쓴 원·부재료를 넣으세요`);
+    return;
+  }
   await ensureBomAll();
-  const blk = "sample:" + pid, p = productById(pid);
-  if (samplePids().includes(pid)) { toast(`'${p ? p.name : "?"}' 샘플이 이미 있습니다`); return; }
-  E.samples = E.samples || []; E.samples.push(pid);
-  const seen = new Set(); let n = 0;
-  const list = (BOMALL[pid] || []).slice().sort((a, b) => {   // 원재료 → 부재료 순
+  const blk = "sample:" + key, seen = new Set(); let n = 0;
+  const list = (BOMALL[p.id] || []).slice().sort((a, b) => {   // 원재료 → 부재료 순
     const ka = isSupKind((materialById(a.material_id) || {}).kind) ? 1 : 0, kb = isSupKind((materialById(b.material_id) || {}).kind) ? 1 : 0;
     return ka - kb; });
   list.forEach(b => {
@@ -1841,14 +1862,16 @@ async function sampleAdd(pid) {
     E.usage.push({ product_id: null, material_id: b.material_id, qty: "", block: blk });
   });
   renderUsage();
-  toast(n ? `🧪 '${p ? p.name : "?"}' 샘플 — 배합비 자재 ${n}종을 꺼냈습니다. 사용량을 적거나 샘플 수량 입력 후 [배합비대로 채우기]`
-          : `'${p ? p.name : "?"}' 배합비가 없습니다 — 아래 검색으로 자재를 추가하세요`);
+  toast(n ? `🧪 '${p.name}' 샘플 — 배합비 자재 ${n}종을 꺼냈습니다. 사용량을 적거나 샘플 수량 입력 후 [배합비대로 채우기]`
+          : `'${p.name}' 배합비가 없습니다 — 아래 검색으로 자재를 추가하세요`);
 }
-async function sampleFill(pid) {
+async function sampleFill(key) {
+  if (sampleIsFree(key)) return;
   await ensureBomAll();
-  const n = Number(String((E.sampleQty || {})[pid] ?? "").replace(/,/g, ""));
+  const pid = +key;
+  const n = Number(String((E.sampleQty || {})[key] ?? "").replace(/,/g, ""));
   if (!(n > 0)) { toast("샘플 수량(개)을 먼저 입력하세요"); return; }
-  const blk = "sample:" + pid, y = Number((productById(pid) || {}).batch_yield) || 0, agg = {};
+  const blk = "sample:" + key, y = Number((productById(pid) || {}).batch_yield) || 0, agg = {};
   (BOMALL[pid] || []).forEach(b => {
     const m = materialById(b.material_id); if (!m) return;
     let q;
@@ -1862,7 +1885,7 @@ async function sampleFill(pid) {
   let c = 0;
   Object.entries(agg).forEach(([k, q]) => {
     const mid = +k, m = materialById(mid);
-    q = isCountMat(m) ? Math.ceil(q - 1e-9) : Math.round(q * 1000) / 1000;
+    q = isCountMat(m) ? Math.ceil(q - 1e-9) : Math.round(q * 1e6) / 1e6;
     const ex = E.usage.find(u => u.product_id == null && u.block === blk && u.material_id === mid);
     if (ex) ex.qty = q; else E.usage.push({ product_id: null, material_id: mid, qty: q, block: blk });
     c++;
@@ -1937,6 +1960,10 @@ $("eUsage").addEventListener("input", e => {
   u[f] = e.target.tagName === "SELECT"
     ? (e.target.value ? +e.target.value : null)
     : e.target.value;
+  if (f === "qty" && e.target.dataset.ug) {   // 샘플 g 입력 → kg로 저장
+    const raw = e.target.value.trim(), n = Number(raw.replace(/,/g, ""));
+    u.qty = raw === "" ? "" : (isFinite(n) ? Math.round(n * 1000) / 1e6 : raw);
+  }
   if (e.target.tagName === "SELECT") { renderUsage(); return; }
   if (f === "qty" && canM("mat_amt") && tr.cells[3]) {   // 금액 제자리 갱신 (포커스 유지)
     const m = materialById(u.material_id) || {};
@@ -1992,6 +2019,7 @@ $("eUsage").addEventListener("change", async e => {
   await setBatchRatio(pid, 1, destBlock);   // 1배합으로 채움 — 이후 ±0.5 스테퍼도 이 배합 기준
 });
 $("eUsage").addEventListener("keydown", e => {
+  if (e.target.id === "eSampleName" && e.key === "Enter") { e.preventDefault(); sampleAddByName(e.target.value); return; }
   const inp = e.target.closest("[data-usearch]");
   if (inp && e.key === "Enter") {
     e.preventDefault();
@@ -2002,16 +2030,18 @@ $("eUsage").addEventListener("keydown", e => {
 });
 $("eUsage").addEventListener("click", async e => {
   const sAdd = e.target.closest("[data-sampleadd]");
-  if (sAdd) { const sel = $("eSampleSel"); const pid = sel && +sel.value; if (!pid) return toast("샘플로 만든 제품을 고르세요"); await sampleAdd(pid); return; }
+  if (sAdd) { await sampleAddByName(($("eSampleName") || {}).value); return; }
   const sFill = e.target.closest("[data-samplefill]");
-  if (sFill) { await sampleFill(+sFill.dataset.samplefill); return; }
+  if (sFill) { await sampleFill(sFill.dataset.samplefill); return; }
+  const sUnit = e.target.closest("[data-sampleunit]");
+  if (sUnit) { const k = sUnit.dataset.sampleunit; E.sampleKg = E.sampleKg || {}; E.sampleKg[k] = !E.sampleKg[k]; renderUsage(); return; }
   const sDel = e.target.closest("[data-sampledel]");
   if (sDel) {
-    const pid = +sDel.dataset.sampledel, blk = "sample:" + pid, p = productById(pid);
+    const key = sDel.dataset.sampledel, blk = "sample:" + key;
     const n = E.usage.filter(u => u.product_id == null && u.block === blk).length;
-    if (n && !confirm(`샘플 '${p ? p.name : "?"}'의 자재 ${n}건을 지울까요?\n저장하면 반영됩니다.`)) return;
+    if (n && !confirm(`샘플 '${sampleName(key)}'의 자재 ${n}건을 지울까요?\n저장하면 반영됩니다.`)) return;
     E.usage = E.usage.filter(u => !(u.product_id == null && u.block === blk));
-    E.samples = (E.samples || []).filter(x => x !== pid);
+    E.samples = (E.samples || []).filter(x => x !== key);
     renderUsage(); return;
   }
   const del = e.target.closest("[data-udel]");
@@ -4524,7 +4554,7 @@ function showSaveSum(body, label) {
   const zeroUse = usage.filter(u => u.material_id && !(Number(u.qty) > 0));
   if (zeroUse.length) {
     const byProd = {};
-    zeroUse.forEach(u => { const k = u.product_id == null ? (isSampleBlk(u.block) ? "샘플 " + ((productById(+String(u.block).slice(7)) || {}).name || "") : "기타 사용") : ((productById(u.product_id) || {}).name || "제품"); (byProd[k] = byProd[k] || []).push((materialById(u.material_id) || {}).name || "자재"); });
+    zeroUse.forEach(u => { const k = u.product_id == null ? (isSampleBlk(u.block) ? "샘플 " + sampleName(sampleKeyOf(u.block)) : "기타 사용") : ((productById(u.product_id) || {}).name || "제품"); (byProd[k] = byProd[k] || []).push((materialById(u.material_id) || {}).name || "자재"); });
     html += `<div class="ssum-row warn" style="display:block;"><div><span>⚠️ 사용량 미입력(0) 자재</span> <span class="sv">${zeroUse.length}건</span></div>
       <div style="font-size:12px; font-weight:500; margin-top:4px; line-height:1.5; white-space:normal;">${Object.keys(byProd).map(k => `<div>· <b>${esc(k)}</b>: ${byProd[k].map(esc).join(", ")}</div>`).join("")}
       <div class="auto" style="margin-top:3px;">정말 안 썼으면 그대로 저장해도 됩니다. 깜빡했으면 [취소] 후 사용량을 적어 주세요.</div></div></div>`;
@@ -15809,30 +15839,31 @@ function renderSamples() {
   $("smProdDl").innerHTML = [...new Set(d.rows.map(r => r.product))].sort((a, b) => a.localeCompare(b, "ko")).map(x => `<option value="${esc(x)}">`).join("");
   const pq = $("smProd").value.trim();
   const list = d.rows.filter(r => !pq || r.product.includes(pq));
-  const sessions = new Set(list.map(r => r.date + "|" + r.product_id));
+  const sessions = new Set(list.map(r => r.date + "|" + r.skey));
+  const gq = (q, unit) => String(unit || "").toLowerCase() === "kg" ? [Math.round((Number(q) || 0) * 1e6) / 1e3, "g"] : [Math.round((Number(q) || 0) * 1000) / 1000, unit];   // kg → g 표시
   const total = list.reduce((a, r) => a + amt(r), 0);
   const miss = list.filter(r => !price(r)).length;
-  $("smSummary").innerHTML = `기간 ${esc(d.from)} ~ ${esc(d.to)}${pq ? ` · 제품 '${esc(pq)}'` : ""} · 샘플 <span style="color:#1f5fd6">${NF(sessions.size)}건</span> (${NF(new Set(list.map(r => r.date)).size)}일 · 제품 ${NF(new Set(list.map(r => r.product_id)).size)}종) · 자재 ${NF(list.length)}줄`
+  $("smSummary").innerHTML = `기간 ${esc(d.from)} ~ ${esc(d.to)}${pq ? ` · 제품 '${esc(pq)}'` : ""} · 샘플 <span style="color:#1f5fd6">${NF(sessions.size)}건</span> (${NF(new Set(list.map(r => r.date)).size)}일 · 제품 ${NF(new Set(list.map(r => r.skey)).size)}종) · 자재 ${NF(list.length)}줄`
     + (admin ? ` · 자재비 <b>₩${NF(Math.round(total))}</b>${miss ? ` <span class="auto" style="font-weight:500;">(단가 미입력 ${miss}줄 제외)</span>` : ""}` : "");
   const empty = n => `<tr><td colspan="${n}" class="auto" style="padding:16px; text-align:center;">조건에 맞는 샘플 기록이 없습니다 — 생산 입력 › 자재 사용의 '🧪 샘플 생산'에서 입력합니다</td></tr>`;
   const kc = r => r.kind ? `<span class="kchip kchip-${r.kind}">${kindKo(r.kind)}</span> ` : "";
   if (SMP.tab === "detail") {
     $("smHead").innerHTML = `<tr><th>일자</th><th>샘플 제품</th><th>자재</th><th class="r">사용량</th><th>단위</th>${admin ? '<th class="r">금액(원)</th>' : ""}</tr>`;
     let prev = "";
-    const groups = {}; list.forEach(r => { const k = r.date + "|" + r.product_id; (groups[k] = groups[k] || []).push(r); });
+    const groups = {}; list.forEach(r => { const k = r.date + "|" + r.skey; (groups[k] = groups[k] || []).push(r); });
     $("smBody").innerHTML = Object.values(groups).map(rs => {
       const g = rs[0], first = g.date !== prev; prev = g.date;
       const gsum = rs.reduce((a, r) => a + amt(r), 0);
       return rs.map((r, i) => `<tr${i === 0 ? ` style="border-top:${first ? 2 : 1}px solid var(--line);"` : ""}>
         <td style="white-space:nowrap;">${i === 0 ? `<button class="uselink num" data-smday="${esc(r.date)}" title="클릭하면 이 날짜의 생산 입력으로 이동합니다"${first ? "" : ' style="color:var(--faint);"'}>${esc(r.date)} (${dowOf(r.date)})</button>` : ""}</td>
         <td>${i === 0 ? `<b>${esc(r.product)}</b>` : ""}</td>
-        <td>${kc(r)}${esc(r.material)}</td><td class="r">${NF(r.qty)}</td><td class="auto">${esc(r.unit)}</td>
+        <td>${kc(r)}${esc(r.material)}</td><td class="r">${NF(gq(r.qty, r.unit)[0])}</td><td class="auto">${esc(gq(r.qty, r.unit)[1])}</td>
         ${admin ? `<td class="r">${price(r) ? NF(Math.round(amt(r))) : '<span class="auto">단가 미입력</span>'}</td>` : ""}</tr>`).join("")
         + (admin && rs.length > 1 ? `<tr><td></td><td></td><td class="auto" colspan="3" style="text-align:right; font-size:12px;">${esc(g.product)} 샘플 자재비</td><td class="r" style="font-weight:700;">${NF(Math.round(gsum))}</td></tr>` : "");
     }).join("") + (list.length && admin ? `<tr style="background:var(--bg); font-weight:800;"><td colspan="5">합계 ${NF(sessions.size)}건</td><td class="r">${NF(Math.round(total))}</td></tr>` : "") || empty(admin ? 6 : 5);
   } else if (SMP.tab === "product") {
     $("smHead").innerHTML = `<tr><th>샘플 제품</th><th class="r">샘플 횟수</th><th>샘플 날짜</th><th class="r">자재 종류</th>${admin ? '<th class="r">자재비(원)</th>' : ""}</tr>`;
-    const by = {}; list.forEach(r => { const g = by[r.product_id] = by[r.product_id] || { name: r.product, dates: new Set(), mats: new Set(), amt: 0 }; g.dates.add(r.date); g.mats.add(r.material_id); g.amt += amt(r); });
+    const by = {}; list.forEach(r => { const g = by[r.skey] = by[r.skey] || { name: r.product, dates: new Set(), mats: new Set(), amt: 0 }; g.dates.add(r.date); g.mats.add(r.material_id); g.amt += amt(r); });
     const rows = Object.entries(by).sort((a, b) => b[1].dates.size - a[1].dates.size || a[1].name.localeCompare(b[1].name, "ko"));
     $("smBody").innerHTML = rows.map(([pid, g]) => `<tr><td><button class="uselink" data-smpick="${esc(g.name)}" title="이 제품만 일자별로 보기"><b>${esc(g.name)}</b></button></td>
       <td class="r">${NF(g.dates.size)}</td><td class="auto" style="white-space:normal;">${[...g.dates].sort().map(x => x.slice(5)).join(", ")}</td><td class="r">${NF(g.mats.size)}</td>
@@ -15842,7 +15873,7 @@ function renderSamples() {
     $("smHead").innerHTML = `<tr><th>자재</th><th class="r">총 사용량</th><th>단위</th><th class="r">사용 횟수</th>${admin ? '<th class="r">금액(원)</th>' : ""}</tr>`;
     const by = {}; list.forEach(r => { const g = by[r.material_id] = by[r.material_id] || { r, qty: 0, n: 0, amt: 0 }; g.qty += Number(r.qty) || 0; g.n++; g.amt += amt(r); });
     const rows = Object.values(by).sort((a, b) => (a.r.kind === "raw" ? 0 : 1) - (b.r.kind === "raw" ? 0 : 1) || b.amt - a.amt || a.r.material.localeCompare(b.r.material, "ko"));
-    $("smBody").innerHTML = rows.map(g => `<tr><td>${kc(g.r)}${esc(g.r.material)}</td><td class="r">${NF(Math.round(g.qty * 1000) / 1000)}</td><td class="auto">${esc(g.r.unit)}</td><td class="r">${NF(g.n)}</td>
+    $("smBody").innerHTML = rows.map(g => `<tr><td>${kc(g.r)}${esc(g.r.material)}</td><td class="r">${NF(gq(g.qty, g.r.unit)[0])}</td><td class="auto">${esc(gq(g.qty, g.r.unit)[1])}</td><td class="r">${NF(g.n)}</td>
       ${admin ? `<td class="r">${price(g.r) ? NF(Math.round(g.amt)) : '<span class="auto">단가 미입력</span>'}</td>` : ""}</tr>`).join("")
       + (rows.length && admin ? `<tr style="background:var(--bg); font-weight:800;"><td colspan="4">합계</td><td class="r">${NF(Math.round(total))}</td></tr>` : "") || empty(admin ? 5 : 4);
   }
