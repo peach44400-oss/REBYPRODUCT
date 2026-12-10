@@ -12008,8 +12008,8 @@ async function loadTunnel() {
     $("tunUrlRow").style.display = "none"; $("tunSec").textContent = ""; return;
   }
   $("tunState").textContent = !d.enabled ? "꺼짐"
-    : d.url ? "🟢 접속 가능" : d.starting ? "주소 만드는 중…" : (d.error || "연결 대기 중…");
-  $("tunState").style.color = d.url ? "var(--ok)" : "var(--muted)";
+    : d.url ? "🟢 접속 가능" : d.starting ? "주소 만드는 중… (최대 1분)" : (d.error ? "⚠ " + d.error : "연결 대기 중…");
+  $("tunState").style.color = d.url ? "var(--ok)" : (d.error && !d.starting ? "var(--warn)" : "var(--muted)");
   if (d.url) { $("tunUrl").value = d.url; $("tunUrlRow").style.display = "flex"; }
   else $("tunUrlRow").style.display = "none";
   $("tunSec").innerHTML = d.enabled

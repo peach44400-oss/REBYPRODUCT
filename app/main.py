@@ -43,7 +43,7 @@ CHAT_DIR.mkdir(exist_ok=True)
 BACKUP_DIR = DATA_BASE / "백업"          # DB 자동/수동 백업
 
 # ── 앱 버전 & 자동 업데이트 ────────────────────────────
-APP_VERSION = "1.140.0"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
+APP_VERSION = "1.140.1"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
 # 업데이트 진행 상태 — 관리자가 업데이트를 시작하면 True. 접속자 폴링(presence)이 이 값을 받아 화면에 안내한다.
 _UPDATE_STATE = {"updating": False, "version": ""}
 # 새 버전 정보(version.json)를 읽어올 주소.
@@ -596,8 +596,11 @@ def set_app_setting(key, value):
 # ── 외부 접속 터널(Cloudflare quick tunnel) 관리 ──────────────
 # cloudflared.exe가 프로그램 폴더에 있으면, 실행 시 자동으로 외부 접속 주소(HTTPS)를 만든다.
 # 도메인 없이 쓰는 빠른 터널이라 PC를 재시작하면 주소가 바뀐다 → 새 주소를 채팅에 자동 게시.
-TUNNEL = {"proc": None, "url": "", "starting": False, "err": ""}
+TUNNEL = {"proc": None, "url": "", "starting": False, "err": "", "gen": 0, "tries": 0, "next_at": 0.0}
 SERVE_PORT = {"v": 8600}
+# trycloudflare(무료 빠른 터널)는 가끔 응답이 없거나 429(요청 한도)로 실패한다 → 실패 원인을 보여 주고 자동 재시도.
+TUNNEL_URL_TIMEOUT = 60            # 이 시간 안에 주소가 안 나오면 끊고 다시 시도
+TUNNEL_RETRY = [15, 30, 60, 120, 300]   # 재시도 간격(초) — 마지막 값으로 계속
 
 
 def cloudflared_path():
@@ -612,7 +615,18 @@ def tunnel_enabled():
     return v == "1"
 
 
-def start_tunnel():
+def _tunnel_reason(lines):
+    t = "\n".join(lines)
+    if "429" in t or "Too Many Requests" in t:
+        return "Cloudflare 무료 터널 요청 한도(429)에 걸렸습니다"
+    if "failed to request quick Tunnel" in t or "failed to unmarshal quick Tunnel" in t:
+        return "Cloudflare에서 주소를 받지 못했습니다"
+    if "no such host" in t or "dial tcp" in t or "i/o timeout" in t:
+        return "인터넷(Cloudflare) 연결이 안 됩니다"
+    return "주소를 받지 못했습니다"
+
+
+def start_tunnel(retry=False):
     import subprocess
     if TUNNEL["proc"] and TUNNEL["proc"].poll() is None:
         return   # 이미 실행 중
@@ -620,9 +634,14 @@ def start_tunnel():
     if not cf:
         TUNNEL["err"] = "cloudflared.exe가 프로그램 폴더에 없습니다"
         return
+    if not retry:
+        TUNNEL["tries"] = 0
+    TUNNEL["gen"] += 1
+    gen = TUNNEL["gen"]
     TUNNEL["err"] = ""
     TUNNEL["url"] = ""
     TUNNEL["starting"] = True
+    TUNNEL["next_at"] = 0.0
     port = SERVE_PORT["v"]
     flags = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW — 검은 창이 안 뜨게
     try:
@@ -635,25 +654,65 @@ def start_tunnel():
         TUNNEL["starting"] = False
         return
     TUNNEL["proc"] = p
+    tail = []
+
+    def schedule_retry(reason):
+        if gen != TUNNEL["gen"] or not tunnel_enabled():
+            return   # 그사이 꺼졌거나 다시 시작됨
+        TUNNEL["tries"] += 1
+        wait = TUNNEL_RETRY[min(TUNNEL["tries"] - 1, len(TUNNEL_RETRY) - 1)]
+        TUNNEL["starting"] = False
+        TUNNEL["next_at"] = time.time() + wait
+        TUNNEL["err"] = f"{reason} — {wait}초 뒤 자동으로 다시 시도합니다 ({TUNNEL['tries']}회째)"
+
+        def again():
+            if gen == TUNNEL["gen"] and tunnel_enabled() and not TUNNEL["url"]:
+                start_tunnel(retry=True)
+        t = threading.Timer(wait, again); t.daemon = True; t.start()
+
+    def watchdog():   # 주소가 안 나오고 멈춰 있으면 끊는다 → reader가 재시도 예약
+        if gen == TUNNEL["gen"] and not TUNNEL["url"] and p.poll() is None:
+            tail.append("(timeout)")
+            try:
+                p.terminate()
+            except Exception:
+                pass
+    wd = threading.Timer(TUNNEL_URL_TIMEOUT, watchdog); wd.daemon = True; wd.start()
 
     def reader():
         rx = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
         try:
             for line in p.stdout:
                 if not TUNNEL["url"]:
+                    tail.append(line.strip()); del tail[:-15]
                     m = rx.search(line)
-                    if m:
+                    if m and "api.trycloudflare.com" not in m.group(0) and gen == TUNNEL["gen"]:
                         TUNNEL["url"] = m.group(0)
                         TUNNEL["starting"] = False
+                        TUNNEL["err"] = ""
+                        TUNNEL["tries"] = 0
                         chat_system(f"🌐 외부 접속 주소가 준비됐습니다 — {TUNNEL['url']}\n"
                                     "(로그인 필요 · PC를 재시작하면 주소가 바뀝니다)")
         except Exception:
             pass
+        try:
+            p.wait(timeout=5)
+        except Exception:
+            pass
+        if gen != TUNNEL["gen"]:
+            return
         TUNNEL["starting"] = False
+        if TUNNEL["url"]:   # 주소를 받은 뒤 터널이 끊김 → 새 주소로 다시
+            TUNNEL["url"] = ""
+            schedule_retry("외부 접속 연결이 끊겼습니다")
+        else:
+            reason = "응답이 없어 끊었습니다" if "(timeout)" in tail else _tunnel_reason(tail)
+            schedule_retry(reason)
     threading.Thread(target=reader, daemon=True).start()
 
 
 def stop_tunnel():
+    TUNNEL["gen"] += 1   # 예약된 재시도·감시 무효화
     p = TUNNEL.get("proc")
     if p and p.poll() is None:
         try:
@@ -663,15 +722,22 @@ def stop_tunnel():
     TUNNEL["proc"] = None
     TUNNEL["url"] = ""
     TUNNEL["starting"] = False
+    TUNNEL["err"] = ""
+    TUNNEL["tries"] = 0
+    TUNNEL["next_at"] = 0.0
 
 
 @app.get("/api/tunnel")
 def tunnel_status(request: Request):
     require_admin(request)
     running = bool(TUNNEL["proc"] and TUNNEL["proc"].poll() is None)
-    return {"available": cloudflared_path() is not None, "enabled": tunnel_enabled(),
+    en = tunnel_enabled()
+    err = TUNNEL["err"]
+    if en and not running and not TUNNEL["url"] and not TUNNEL["starting"] and not TUNNEL["next_at"] and not err:
+        err = "터널이 실행되고 있지 않습니다 — [외부 접속 끄기] 후 [켜기]를 눌러주세요"
+    return {"available": cloudflared_path() is not None, "enabled": en,
             "running": running, "url": TUNNEL["url"], "starting": TUNNEL["starting"],
-            "error": TUNNEL["err"]}
+            "error": err, "retry_in": max(0, int(TUNNEL["next_at"] - time.time())) if TUNNEL["next_at"] else 0}
 
 
 @app.post("/api/tunnel")
@@ -682,6 +748,7 @@ def tunnel_toggle(request: Request, body: dict):
     on = bool(body.get("on"))
     set_app_setting("tunnel_enabled", "1" if on else "0")
     if on:
+        stop_tunnel()   # 멈춘 터널·대기 중 재시도 정리 후 새로 시작
         start_tunnel()
     else:
         stop_tunnel()
