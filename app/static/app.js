@@ -2818,18 +2818,37 @@ const SHIP_CTR = { 1: { mk: "pallet_mid", qk: "pallet_qty", ls: "shipPalletMid",
 function shipCtrCell(r, kind) {
   const c = SHIP_CTR[kind];
   const pts = palletTypes().filter(t => (+t.is_pallet === 2) === (kind === 2));
-  if (!pts.length) return `<span class="auto" style="font-size:11px;" title="기준정보 > 부재료에서 '${kind === 2 ? "📦 빵상자" : "🪵 파렛트"}' 체크한 자재가 여기 나옵니다">—</span>`;
+  if (!pts.length) return `<button class="btn ghost sm" data-newctr="${kind}" title="기준정보 > 부재료에 '${kind === 2 ? "📦 빵상자" : "🪵 파렛트"}'로 등록합니다">＋ ${c.nm} 등록</button>`;
   if (!pts.some(t => t.id === r[c.mk])) {   // 기본 종류 = 마지막에 고른 것 (없으면 첫 번째)
     let last = null; try { last = +localStorage.getItem(c.ls) || null; } catch (e) { }
     r[c.mk] = pts.some(t => t.id === last) ? last : pts[0].id;
   }
-  const sel = pts.length > 1
-    ? `<select class="mini-sel" data-f="${c.mk}" style="width:auto; min-width:120px; max-width:170px;" title="${c.nm} 종류">${pts.map(t => `<option value="${t.id}"${t.id === r[c.mk] ? " selected" : ""}>${esc(t.name)}</option>`).join("")}</select>`
-    : `<span style="font-size:12px;" title="${c.nm} 종류">${esc(pts[0].name)}</span>`;
+  // 항상 고를 수 있게 — 등록된 종류 + 맨 아래 '＋ 새 종류 등록' (예: 빵상자 4호·5호)
+  const sel = `<select class="mini-sel" data-f="${c.mk}" style="width:auto; min-width:120px; max-width:170px;" title="${c.nm} 종류 — 없는 종류는 맨 아래 '＋ 새 ${c.nm} 등록'">${pts.map(t => `<option value="${t.id}"${t.id === r[c.mk] ? " selected" : ""}>${esc(t.name)}</option>`).join("")}<option value="__newctr__">＋ 새 ${c.nm} 등록…</option></select>`;
   return `${sel} <input class="mini-input num" data-f="${c.qk}" value="${r[c.qk] || ""}" placeholder="개" style="width:48px;"
       title="이 출고와 함께 나간 ${c.nm} 수 — 저장하면 파렛트·빵상자 관리에 기록되고 그 재고에서 빠집니다">`;
 }
+// '＋ 새 파렛트/빵상자 등록' → 부재료 등록 창(종류 체크 미리 켬), 저장하면 이 행에 자동 선택
+function shipNewCtr(index, kind) {
+  pendingNewMat = { list: "ship", index, ctr: kind };
+  openMaster("sub", null);
+  const box = $("mstForm"), c = box && box.querySelector(`[data-ctr="${kind}"]`);
+  if (c) { c.checked = true; c.dispatchEvent(new Event("change", { bubbles: true })); }
+  const nm = box && box.querySelector('[data-mf="name"]'); if (nm) { nm.placeholder = kind === 2 ? "예: 빵상자 5호" : "예: 파렛트(KPP) 파랑"; nm.focus(); }
+}
+$("eShip").addEventListener("click", e => {
+  const b = e.target.closest("[data-newctr]"); if (!b) return;
+  const tr = b.closest("tr[data-i]"); if (tr) shipNewCtr(+tr.dataset.i, +b.dataset.newctr);
+});
 $("eShip").addEventListener("input", e => {   // (wireEntryTable보다 먼저 등록 — 그쪽이 표를 다시 그려도 기억되게)
+  if (e.target.value === "__newctr__") {
+    e.stopImmediatePropagation();
+    const tr = e.target.closest("tr[data-i]"), kind = e.target.dataset.f === "box_mid" ? 2 : 1;
+    const r = tr && E.ship[+tr.dataset.i];
+    e.target.value = r && r[SHIP_CTR[kind].mk] ? r[SHIP_CTR[kind].mk] : "";
+    if (tr) shipNewCtr(+tr.dataset.i, kind);
+    return;
+  }
   const f = e.target.dataset.f;
   if (f === "pallet_mid" || f === "box_mid") try { localStorage.setItem(f === "box_mid" ? "shipBoxMid" : "shipPalletMid", e.target.value); } catch (err) { }
 });
@@ -7847,6 +7866,11 @@ $("mstSave").onclick = async () => {
     } else if ((pendingNewMat.list === "eMatIn" || pendingNewMat.list === "eSupIn") && E.matIn[pendingNewMat.index]) {
       E.matIn[pendingNewMat.index].material_id = res.id;
       renderMatIn();
+    } else if (pendingNewMat.list === "ship" && E.ship[pendingNewMat.index]) {   // 출고 행 파렛트·빵상자
+      const c = SHIP_CTR[pendingNewMat.ctr] || SHIP_CTR[1];
+      E.ship[pendingNewMat.index][c.mk] = res.id; E.dirty = true;
+      try { localStorage.setItem(c.ls, res.id); } catch (err) { }
+      renderShip();
     }
     toast("새 자재가 등록되어 해당 행에 선택되었습니다");
   }
