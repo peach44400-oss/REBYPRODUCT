@@ -13956,6 +13956,8 @@ function _schedBoxesFor(it, qty, pack) {
 }
 // 출고 표의 줄 하나 = 카드 하나. 키 = "u:<uid>"(출고 항목 고유번호, 서버가 부여) — uid가 아직 없는 항목은 속성 키(제품|거래처|출고일|개입|소비|예정|박스당개수).
 // 반환 keyOf(Map item→key). 카드 메타는 cardMeta(key→{attr, label, partner, shipDate, pack, expiry, expiry2, perBox, qty, week})에 채움.
+// 출고 열의 공통 소비기한/예정 — 출고 표는 열에 날짜 하나만 보여 주므로, 날짜가 빈 제품은 그 열의 날짜를 따른다(열에 날짜가 2종 이상이면 애매하니 빈 값 그대로).
+function _schedGroupExp(g, f) { const u = [...new Set(((g && g.items) || []).map(x => ((x && x[f]) || "").trim()).filter(Boolean))]; return u.length === 1 ? u[0] : ""; }
 function _schedShipKeys(groups, week, cardMeta) {
   const cnt = new Map(), keyOf = new Map();
   groups.forEach(g => (g.items || []).forEach(it => {
@@ -13966,6 +13968,7 @@ function _schedShipKeys(groups, week, cardMeta) {
     const key = it.uid ? "u:" + it.uid : attr;
     keyOf.set(it, key);
     if (cardMeta) cardMeta[key] = { attr, label: (it.label || "").trim(), partner: (it.partner || g.partner || "").trim(), shipDate: g.shipDate || "", pack: String(it.pack || "").trim(), expiry: (it.expiry || "").trim(), expiry2: (it.expiry2 || "").trim(), perBox: _schedPerBoxOf(it), qty: _schedQtyNum(it.qty), week: week || "" };
+    if (cardMeta) ["expiry", "expiry2"].forEach(f => { if (!cardMeta[key][f]) cardMeta[key][f] = _schedGroupExp(g, f); });   // attr(키)은 원래 값 그대로 두고 표시용 메타만 채움
   }));
   return keyOf;
 }
@@ -14016,6 +14019,18 @@ function _schedKeyEq(a, b) {
 function _schedRelinkPlaced(scopeWeek) {
   if (!SCHED.data || !Array.isArray(SPICK.keys)) return 0;
   const cm = SPICK.cardMeta || {}; let n = 0;
+  // 출고 표에서 줄을 지웠다 다시 넣으면 uid가 바뀌어 연결이 끊긴다(소비기한 갱신 안 됨) → 제품|거래처|출고일|개입이 같고
+  // 아직 아무 칸에도 안 담긴 카드가 딱 하나면 그 카드로 다시 연결한다.
+  const placed = new Set(), remap = {};
+  (SCHED.data.groups || []).forEach(g => (g.items || []).forEach(x => { if (x && !x.spacer) Object.keys(_schedItemSrcs(x) || {}).forEach(k => placed.add(k)); }));
+  const orphan = (x, k) => {
+    if (!String(k).startsWith("u:") || SPICK.keys.includes(k)) return null;
+    if (k in remap) return remap[k];
+    const m = x.srcMeta && x.srcMeta[k]; if (!m || m.week !== scopeWeek) return null;
+    const c = SPICK.keys.filter(t => cm[t] && !placed.has(t) && ["label", "partner", "shipDate", "pack"].every(f => (cm[t][f] || "") === (m[f] || "")));
+    if (c.length !== 1) return null;
+    placed.add(c[0]); return (remap[k] = c[0]);
+  };
   const inScope = () => true;   // 속성 키는 카드 목록에서 해석되면 연결(출고 스케줄엔 다른 주 날짜도 들어가므로 주로 거르지 않음)
   (SCHED.data.groups || []).forEach(g => (g.items || []).forEach(x => {
     if (!x || x.spacer || !(x.label || "").trim()) return;
@@ -14023,7 +14038,7 @@ function _schedRelinkPlaced(scopeWeek) {
     const out = {}; let ch = false;
     Object.keys(cur).forEach(k => {
       let t = k;
-      if (!SPICK.keys.includes(k) && inScope(k)) { const r = _schedKeyResolve(k); if (r) t = r; }
+      if (!SPICK.keys.includes(k) && inScope(k)) { const r = _schedKeyResolve(k) || orphan(x, k); if (r) t = r; }
       if (t !== k) ch = true;
       out[t] = _schedQtyNum(out[t] || 0) + _schedQtyNum(cur[k]);
     });
@@ -14169,7 +14184,7 @@ function _schedPickRender() {
       const rem = shipQ - used, budget = shipQ > 0;
       const over = budget && rem < -1e-9;   // 출고 수량이 줄어 담긴 수량이 더 많음
       const full = budget ? rem <= 0 : false, partial = budget && used > 0 && rem > 0, anyPlaced = used > 0;
-      const payload = esc(JSON.stringify({ label: it.label, qty: partial ? String(rem) : it.qty, shipQty: shipQ, src: key, meta: cm[key] || null, pack: it.pack, partner: it.partner || g.partner || "", expiry: it.expiry, expiry2: it.expiry2 }));
+      const payload = esc(JSON.stringify({ label: it.label, qty: partial ? String(rem) : it.qty, shipQty: shipQ, src: key, meta: cm[key] || null, pack: it.pack, partner: it.partner || g.partner || "", expiry: cm[key].expiry, expiry2: cm[key].expiry2 }));
       const badge = over ? `<span class="chip" style="font-size:9.5px; background:#fdecea; color:#c0392b; font-weight:800;" title="출고 스케줄 수량이 ${NF(shipQ)}개로 바뀌었는데 생산 표에는 ${NF(used)}개가 담겨 있습니다 — 초과분을 빼거나 [맞추기]를 누르세요">초과 ${NF(-rem)}</span>${_schedPlacedHere(key) - shipQ > 1e-9 ? ` <span data-schedtrim="${esc(key)}" title="생산 표 수량을 출고 수량(${NF(shipQ)}개)으로 줄입니다" style="font-size:10px; color:#c0392b; cursor:pointer; border:1px solid #e5b4b4; border-radius:5px; padding:0 5px; background:#fff;">맞추기</span>` : ""}`
         : full ? `<span class="chip ok" style="font-size:9.5px;">담김 완료</span>`
         : partial ? `<span class="chip" style="font-size:9.5px; background:#fff3e0; color:#b45f06;">남음 ${NF(rem)}</span>`
