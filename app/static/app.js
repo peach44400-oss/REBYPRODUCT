@@ -1671,7 +1671,7 @@ function blockRatio(pid, block) {
     if (u && Number(u.qty) > 0) {
       const m = materialById(b.material_id);
       let per = Number(b.batch_qty);
-      if (b.unit === "g" && m && m.unit === "kg") per /= 1000;
+      if (m) per *= unitFactor(b.unit, m.unit);
       if (per > 0) return Math.round(Number(u.qty) / per * 10) / 10;
     }
   }
@@ -1734,12 +1734,12 @@ function usageGroupHtml(pid, title, sub, buttons, addBar, sampleBlk) {
       const qtyTip = isCountMat(m) && prodRow
         ? `개수 자재 자동 계산: 생산(분배) 수량 ÷ 개입수 ${NF(m.pack_count)} (올림)` : "";
       // 샘플 그룹 g 입력: kg 자재는 g로 보여 주고 입력값 ÷ 1000으로 저장
-      const toG = sampleBlk && sampleInG(sampleKeyOf(sampleBlk)) && String(m.unit || "").toLowerCase() === "kg";
+      const toG = sampleBlk && sampleInG(sampleKeyOf(sampleBlk)) && unitFactor(m.unit, "g") === 1000;   // kg·L 자재
       const qv = toG ? (u.qty === "" || u.qty == null ? "" : (isFinite(Number(u.qty)) ? String(Math.round(Number(u.qty) * 1e6) / 1e3) : u.qty)) : (u.qty ?? "");
       return `<tr data-ui="${ui}">
         <td style="display:flex; align-items:center; gap:4px;">${kc}${matSel(u.material_id, 'data-uf="material_id"', NEWMAT_OPTS, "nm", true)}${pchip}</td>
-        <td class="r"><input class="mini-input num" data-uf="qty" ${toG ? 'data-ug="1"' : ""} value="${esc(String(qv))}" ${qtyTip ? `title="${qtyTip}"` : (toG ? 'title="g로 입력 — 저장은 kg로 자동 환산"' : "")}></td>
-        <td class="auto">${toG ? '<b style="color:#B45309;">g</b>' : esc(m.unit || "")}</td>
+        <td class="r"><input class="mini-input num" data-uf="qty" ${toG ? 'data-ug="1"' : ""} value="${esc(String(qv))}" ${qtyTip ? `title="${qtyTip}"` : (toG ? `title="${isLiter(m.unit) ? "ml" : "g"}로 입력 — 저장은 ${esc(m.unit)}로 자동 환산"` : "")}></td>
+        <td class="auto">${toG ? `<b style="color:#B45309;">${isLiter(m.unit) ? "ml" : "g"}</b>` : esc(m.unit || "")}</td>
         ${admin ? `<td class="r auto" ${amt != null ? `title="사용량 ${NF(u.qty)} × 단가 ${NF(m.unit_price)}원"` : ""}>${amt != null ? NF(Math.round(amt)) : (Number(u.qty) > 0 ? '<span class="auto">단가 미입력</span>' : "—")}</td>` : ""}
         <td><button class="btn ghost sm" data-udel>삭제</button></td></tr>`;
     };
@@ -1878,7 +1878,7 @@ async function sampleFill(key) {
     if (isCountMat(m)) q = Number(m.pack_count) > 0 ? n / Number(m.pack_count) : n;   // 개수 자재: 개수 ÷ 개입수 (아래에서 올림)
     else {
       q = Number(b.batch_qty) > 0 && y > 0 ? Number(b.batch_qty) * n / y : Number(b.qty_per_unit || 0) * n;
-      if (b.unit === "g" && m.unit === "kg") q /= 1000;
+      q *= unitFactor(b.unit, m.unit);
     }
     agg[b.material_id] = (agg[b.material_id] || 0) + q;
   });
@@ -2145,6 +2145,13 @@ async function setBatchRatio(pid, ratio, block, quiet) {
   }
 }
 // '개수' 단위 자재 판정 — 개입수(pack_count)가 있으면 생산수량 ÷ 개입수로 소모 (kg/g 배합량 방식과 구분)
+// 배합 단위(g) ↔ 재고 단위 환산 — 1L = 1,000ml = 1,000g(물 기준). 모르는 단위(개·롤 등)는 환산 안 함. (서버 unit_factor와 같은 표)
+const UNIT_G = { g: 1, kg: 1000, ml: 1, cc: 1, l: 1000, "ℓ": 1000, "리터": 1000 };
+function unitFactor(src, dst) {
+  const a = UNIT_G[String(src || "g").trim().toLowerCase()], b = UNIT_G[String(dst || "").trim().toLowerCase()];
+  return a && b ? a / b : 1;
+}
+const isLiter = u => ["l", "ℓ", "리터"].includes(String(u || "").trim().toLowerCase());
 const COUNT_UNITS = new Set(["개", "ea", "EA", "매", "장", "롤", "박스", "묶음", "봉", "set", "세트", "팩"]);
 function isCountMat(m) { return !!m && COUNT_UNITS.has(String(m.unit || "").trim()) && Number(m.pack_count) > 0; }
 // 포장지(롤) — 박스처럼 LOT 구간에 배정하지 않고 항상 생산수량 ÷ 개입수 올림 (예: 7,000개입 → 7,000개까지 1롤, 넘으면 2롤)
@@ -2235,7 +2242,7 @@ async function applyBatchUsage(pid, ratio, block, quiet) {
     } else {
       qty = Number(b.batch_qty) > 0 ? Number(b.batch_qty) * ratio
         : b.qty_per_unit * y * ratio;                 // batch_qty 없는 구/실측 행 폴백
-      if (b.unit === "g" && m && m.unit === "kg") qty /= 1000;
+      if (m) qty *= unitFactor(b.unit, m.unit);   // g → 재고 단위(kg·L)
       if (bpids.length && splits.length && splitTotal > 0) {   // 배합량 자재 = 생산 중 그 거래처 몫 비례 (보유분 제외)
         const mine = splits.filter(s => bpids.includes(s.partner_id))
           .reduce((a, s) => a + Number(s.qty), 0);
@@ -2378,9 +2385,8 @@ function renderSemiProd() {
     const raws = (recipe || []).map(b => {
       const m = materialById(b.material_id) || {};
       let q = batches * (Number(b.qty_per_unit) || 0);
-      const su = (b.unit || "g").toLowerCase(), mu = (m.unit || "").toLowerCase();   // 레시피 단위 → 자재 재고 단위
-      if (su === "g" && mu === "kg") q /= 1000;
-      else if (su === "kg" && mu === "g") q *= 1000;
+      const su = (b.unit || "g").toLowerCase();
+      q *= unitFactor(su, m.unit);   // 레시피 단위 → 자재 재고 단위
       return `${esc(m.name || b.name || "?")} ${NF(q)}${esc(m.unit || su)}`;
     });
     const preview = !r.material_id ? "반제품을 선택하세요"
@@ -4380,11 +4386,7 @@ function renderNeed() {
         amt = m.pack_count > 0 ? q / m.pack_count : 0;   // 개수 자재: 생산수량 ÷ 개입수
       } else {
         amt = (Number(b.qty_per_unit) || 0) * q;         // 1개당(b.unit) × 생산수량
-        const bu = (b.unit || "g").toLowerCase(), mu = (m.unit || "").toLowerCase();
-        if (bu !== mu) {
-          if (bu === "g" && mu === "kg") amt /= 1000;
-          else if (bu === "kg" && mu === "g") amt *= 1000;
-        }
+        amt *= unitFactor(b.unit, m.unit);
       }
       if (amt > 0) need[b.material_id] = (need[b.material_id] || 0) + amt;
     });
@@ -7027,7 +7029,8 @@ function renderBomRows() {
     const qtyCells = isCountMat(m)
       ? `<td class="r auto" style="text-align:left">📦 개수 자재 · 개입수 ${NF(m.pack_count)} → 소모 = 생산수량 ÷ 개입수 (자동)</td>`
       : `<td class="r"><input class="mini-input num w" data-bf="per_batch" value="${pb}"
-           title="1배합에 들어가는 양 (g) — 수량을 안 적으면 0으로 저장됩니다"></td>`;
+           title="1배합에 들어가는 양 (g) — 수량을 안 적으면 0으로 저장됩니다">${isLiter(m.unit)
+             ? `<div style="font-size:11px; color:#B45309; white-space:nowrap;" title="재고 단위가 L인 자재 — g(=ml)로 적으면 재고에서는 L로 빠집니다">1,000g = 1L 로 차감</div>` : ""}</td>`;
     const pNames = bomPartnerIds(r).map(id => (M.partner.find(p => p.id === id) || {}).name).filter(Boolean);
     const extraCells = `<td><button class="note-cell ${pNames.length ? "" : "auto"}" data-bpartner="${i}" style="max-width:110px"
       title="이 자재를 쓰는 납품처 지정 (여러 곳 선택 가능) — 일일입력 계획 거래처 분배와 연동">${pNames.length ? esc(pNames.join(", ")) : "공통"}</button></td>`;
@@ -7517,7 +7520,7 @@ function renderSemiRecipe() {
   $("srBody").innerHTML = SR.rows.map((r, i) => {
     const m = materialById(r.material_id) || {};
     const su = (m.unit || "").toLowerCase();
-    const conv = su === "kg" ? ` <span style="color:#aaa;">(재고 kg)</span>` : "";
+    const conv = unitFactor(su, "g") === 1000 ? ` <span style="color:#aaa;">(재고 ${esc(m.unit)}${isLiter(su) ? " · 1L=1,000g" : ""})</span>` : "";
     return `<tr data-sri="${i}">
       <td>${esc(m.name || "?")}</td>
       <td class="r"><input class="mini-input num" data-srq value="${r.qty ?? ""}" style="width:110px" inputmode="decimal"></td>
@@ -7533,7 +7536,7 @@ function renderSrSuggest() {
   const s = (M.semi || []).find(x => x.id === SR.semiId) || {};
   const sumG = SR.rows.reduce((t, r) => t + (Number(String(r.qty ?? "").replace(/,/g, "")) || 0), 0);
   const unit = (s.unit || "g").toLowerCase();
-  const suggest = unit === "kg" ? sumG / 1000 : sumG;   // 반제품 단위로 환산
+  const suggest = sumG * unitFactor("g", unit);   // 반제품 단위로 환산
   const cur = Number(s.batch_yield) || 0;
   if (sumG <= 0) { box.innerHTML = `<span style="color:#999;">원재료 소요량을 입력하면 1배합당 생산량을 자동 제안합니다.</span>`; return; }
   box.innerHTML = `<span>레시피 원재료 합계 <b>${NF(sumG)}g</b> →
@@ -7546,7 +7549,7 @@ $("srSuggest").addEventListener("click", async e => {
   const s = (M.semi || []).find(x => x.id === SR.semiId); if (!s) return;
   const sumG = SR.rows.reduce((t, r) => t + (Number(String(r.qty ?? "").replace(/,/g, "")) || 0), 0);
   const unit = (s.unit || "g").toLowerCase();
-  const val = Math.round((unit === "kg" ? sumG / 1000 : sumG) * 1000) / 1000;
+  const val = Math.round(sumG * unitFactor("g", unit) * 1000) / 1000;
   try {
     await api("/api/masters/semi/" + s.id, { method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...s, batch_yield: val }) });
@@ -15879,7 +15882,7 @@ function renderSamples() {
   const pq = $("smProd").value.trim();
   const list = d.rows.filter(r => !pq || r.product.includes(pq));
   const sessions = new Set(list.map(r => r.date + "|" + r.skey));
-  const gq = (q, unit) => String(unit || "").toLowerCase() === "kg" ? [Math.round((Number(q) || 0) * 1e6) / 1e3, "g"] : [Math.round((Number(q) || 0) * 1000) / 1000, unit];   // kg → g 표시
+  const gq = (q, unit) => unitFactor(unit, "g") === 1000 ? [Math.round((Number(q) || 0) * 1e6) / 1e3, isLiter(unit) ? "ml" : "g"] : [Math.round((Number(q) || 0) * 1000) / 1000, unit];   // kg → g 표시
   const total = list.reduce((a, r) => a + amt(r), 0);
   const miss = list.filter(r => !price(r)).length;
   $("smSummary").innerHTML = `기간 ${esc(d.from)} ~ ${esc(d.to)}${pq ? ` · 제품 '${esc(pq)}'` : ""} · 샘플 <span style="color:#1f5fd6">${NF(sessions.size)}건</span> (${NF(new Set(list.map(r => r.date)).size)}일 · 제품 ${NF(new Set(list.map(r => r.skey)).size)}종) · 자재 ${NF(list.length)}줄`

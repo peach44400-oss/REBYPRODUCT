@@ -43,7 +43,7 @@ CHAT_DIR.mkdir(exist_ok=True)
 BACKUP_DIR = DATA_BASE / "백업"          # DB 자동/수동 백업
 
 # ── 앱 버전 & 자동 업데이트 ────────────────────────────
-APP_VERSION = "1.140.3"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
+APP_VERSION = "1.140.4"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
 # 업데이트 진행 상태 — 관리자가 업데이트를 시작하면 True. 접속자 폴링(presence)이 이 값을 받아 화면에 안내한다.
 _UPDATE_STATE = {"updating": False, "version": ""}
 # 새 버전 정보(version.json)를 읽어올 주소.
@@ -4936,10 +4936,7 @@ def master_create(mtype: str, body: dict):
                 # 전환: 단위·재고는 그대로 두고 is_semi=1 + 1배합당 생산량(기존 단위로 환산)만 반영
                 eu = (exist["unit"] or "").lower(); fu = (body.get("unit") or "").lower()
                 by = float(body.get("batch_yield") or 0)
-                if fu == "g" and eu == "kg":
-                    by /= 1000
-                elif fu == "kg" and eu == "g":
-                    by *= 1000
+                by *= unit_factor(fu, eu)
                 upd = {"is_semi": 1, "batch_yield": by, "code": next_item_code(con, "semi")}   # 반제품 코드(SF) 재부여
                 for c in ("spec", "unit_price", "safety_stock", "shelf_days", "status", "note"):
                     if body.get(c) not in (None, ""):
@@ -5693,13 +5690,12 @@ def prodreport(request: Request, mode: str = "d", date: str = ""):
             HAVING SUM(md.used_qty)>0 OR SUM(md.in_qty)>0
             ORDER BY SUM(md.used_qty) DESC""", (a, b, a, b, a, b)))
         # 수율(로스): 배합비 × 기간 생산수량 = 이론 사용량
+        con.create_function("unit_factor", 2, unit_factor, deterministic=True)
         theo = {r["material_id"]: r["theo"] for r in con.execute("""
             SELECT b.material_id,
                    SUM(CASE WHEN m.pack_count>0 AND COALESCE(b.qty_per_unit,0)=0
                               THEN pr.prod_qty/m.pack_count            -- 개수 자재: 생산수량 ÷ 개입수
-                            WHEN b.unit='g' AND m.unit='kg'
-                              THEN pr.prod_qty*b.qty_per_unit/1000.0
-                            ELSE pr.prod_qty*b.qty_per_unit END) theo
+                            ELSE pr.prod_qty*b.qty_per_unit*unit_factor(b.unit, m.unit) END) theo
             FROM bom b
             JOIN production pr ON pr.product_id=b.product_id AND pr.date BETWEEN ? AND ?
             JOIN material m ON m.id=b.material_id
@@ -6941,11 +6937,7 @@ def day_save(request: Request, date: str, body: dict):
                 for b in con.execute("""SELECT sb.material_id, sb.qty_per_unit, sb.unit sunit, m.unit munit
                         FROM semi_bom sb JOIN material m ON m.id=sb.material_id WHERE sb.semi_id=?""", (mid,)):
                     ru = batches * float(b["qty_per_unit"] or 0)
-                    su = (b["sunit"] or "g").lower(); mu = (b["munit"] or "").lower()   # 레시피 단위 → 자재 재고 단위 환산
-                    if su == "g" and mu == "kg":
-                        ru /= 1000
-                    elif su == "kg" and mu == "g":
-                        ru *= 1000
+                    ru *= unit_factor(b["sunit"], b["munit"])   # 레시피 단위 → 자재 재고 단위 환산
                     if ru > 0:
                         con.execute("INSERT INTO material_usage(date, material_id, product_id, qty, block)"
                                     " VALUES(?,?,NULL,?,?)", (date, b["material_id"], ru, "semi:" + str(mid)))
@@ -7110,20 +7102,23 @@ def day_save(request: Request, date: str, body: dict):
 COUNT_UNITS_SET = {"개", "ea", "EA", "매", "장", "롤", "박스", "묶음", "봉", "set", "세트", "팩"}
 
 
+# 배합 단위(g) ↔ 재고 단위 환산표 — 1L = 1,000ml = 1,000g(물 기준)으로 본다. 여기 없는 단위(개·롤 등)는 환산하지 않는다.
+UNIT_G = {"g": 1.0, "kg": 1000.0, "ml": 1.0, "cc": 1.0, "l": 1000.0, "ℓ": 1000.0, "리터": 1000.0}
+
+
+def unit_factor(src, dst):
+    """src 단위의 양에 곱하면 dst 단위의 양이 되는 값 (모르는 단위가 끼면 1)."""
+    a, b = UNIT_G.get((src or "g").strip().lower()), UNIT_G.get((dst or "").strip().lower())
+    return a / b if a and b else 1.0
+
+
 def bom_qty_per_unit(m, b):
     """제품 1개당 이 자재 소요량 — 자재 단위 기준 (원가·소요량 계산 공통 환산).
-    개수 단위 자재는 1÷개입수, 그 외는 배합 단위↔자재 단위(g/kg) 환산."""
+    개수 단위 자재는 1÷개입수, 그 외는 배합 단위↔자재 단위(g/kg/L/ml) 환산."""
     mu = (m["unit"] or "").strip()
     if mu in COUNT_UNITS_SET and (m["pack_count"] or 0) > 0:
         return 1.0 / float(m["pack_count"])
-    qty = float(b["qty_per_unit"] or 0)
-    bu = (b["unit"] or "g").lower()
-    if bu != mu.lower():
-        if bu == "g" and mu.lower() == "kg":
-            qty /= 1000
-        elif bu == "kg" and mu.lower() == "g":
-            qty *= 1000
-    return qty
+    return float(b["qty_per_unit"] or 0) * unit_factor(b["unit"], mu)
 
 
 @app.get("/api/costs")
@@ -8432,9 +8427,9 @@ def bom_estimate(product_id: int):
         out = []
         for r in data:
             per = r["tot_use"] / r["tot_prod"]
-            if r["unit"] == "kg":
+            if unit_factor(r["unit"], "g") > 1:   # kg·L 재고 자재 → 배합비 입력 단위 g로
                 out.append({"material_id": r["material_id"], "name": r["name"],
-                            "kind": r["kind"], "qty_per_unit": round(per * 1000, 2),
+                            "kind": r["kind"], "qty_per_unit": round(per * unit_factor(r["unit"], "g"), 2),
                             "unit": "g", "days": r["days"]})
             else:
                 out.append({"material_id": r["material_id"], "name": r["name"],
