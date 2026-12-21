@@ -43,7 +43,7 @@ CHAT_DIR.mkdir(exist_ok=True)
 BACKUP_DIR = DATA_BASE / "백업"          # DB 자동/수동 백업
 
 # ── 앱 버전 & 자동 업데이트 ────────────────────────────
-APP_VERSION = "1.140.4"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
+APP_VERSION = "1.141.0"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
 # 업데이트 진행 상태 — 관리자가 업데이트를 시작하면 True. 접속자 폴링(presence)이 이 값을 받아 화면에 안내한다.
 _UPDATE_STATE = {"updating": False, "version": ""}
 # 새 버전 정보(version.json)를 읽어올 주소.
@@ -456,7 +456,8 @@ async def auth_middleware(request: Request, call_next):
             return JSONResponse({"detail": "오래 사용하지 않아 로그아웃되었습니다 — 다시 로그인해주세요"},
                                 status_code=401)
         if (user["role"] == "guest" and request.method in ("POST", "PUT", "DELETE")
-                and path not in ("/api/logout", "/api/password", "/api/chat")):
+                and path not in ("/api/logout", "/api/password", "/api/chat", "/api/ai/ask", "/api/ai/request")
+                and not path.startswith("/api/ai/fav")):   # AI 질문은 조회 전용 — 승인 여부는 각 API가 검사
             return JSONResponse({"detail": "보기 전용(guest) 계정입니다 — 입력·수정 권한이 없습니다"},
                                 status_code=403)
         user["seen"] = time.time()   # 접속 표시(presence)용 마지막 활동 시각
@@ -544,6 +545,7 @@ def me(request: Request):
     u = request.state.user
     return {"username": u["username"], "role": u["role"], "duty": u.get("duty", "all"),
             "money_perms": sorted(money_set(u)), "weak_pw": bool(u.get("weak_pw")),
+            "ai": _ai_state(u),   # AI 승인 상태(사용자) · 승인 대기 건수(관리자) — 바뀌면 화면이 자동 반영
             "nav_ver": get_app_setting("nav_layout_ver", "")}   # 왼쪽 메뉴 구성이 바뀌면 화면이 자동 반영
 
 
@@ -856,6 +858,7 @@ def users_create(request: Request, body: dict):
         except Exception:
             raise HTTPException(400, "이미 존재하는 아이디입니다")
         con.commit()
+        _ai_forget(name)   # 예전에 지운 같은 이름 계정의 AI 승인을 물려받지 않게
         return {"ok": True}
     finally:
         con.close()
@@ -943,11 +946,14 @@ def users_delete(request: Request, uid: int):
         raise HTTPException(400, "본인 계정은 삭제할 수 없습니다")
     con = connect()
     try:
+        gone = con.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()
         con.execute("DELETE FROM users WHERE id=?", (uid,))
         for tok, u in list(SESSIONS.items()):
             if u["id"] == uid:
                 SESSIONS.pop(tok, None)
         con.commit()
+        if gone:
+            _ai_forget(gone["username"])
         return {"ok": True}
     finally:
         con.close()
@@ -8684,16 +8690,23 @@ def _wait_port_free(port, timeout=25):
 AI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]   # 무료 등급 제공 모델 (앞이 기본)
 # AI가 아예 볼 수 없는 테이블 — 계정·비밀번호·설정·메일·감사 이력·채팅 등
 AI_BLOCK_TABLES = {"users", "app_setting", "audit_log", "ledger_print", "mail_template", "sent_mail", "user_setting",
-                   "day_photo", "ai_log", "ai_fav", "schedule", "prod_schedule", "material_expiry_ack", "daily_check"}
+                   "day_photo", "ai_log", "ai_fav", "ai_req", "schedule", "prod_schedule", "material_expiry_ack", "daily_check"}
 # 금액 열람 권한이 없는 사용자에게는 빈 값(NULL)으로 보이는 컬럼 → 필요한 권한
 AI_MONEY_COLS = {("material", "unit_price"): "mat_price", ("material_in", "price"): "mat_price",
                  ("material_price", "price"): "mat_price", ("purchase_order", "items"): "mat_amt",
-                 ("purchase_order", "receipts"): "mat_amt", ("payment", "amount"): "mat_amt",
+                 ("purchase_order", "receipts"): "mat_amt", ("sales_order", "items"): "ship_amt", ("payment", "amount"): "mat_amt",
                  ("product", "unit_price"): "prod_price", ("product_price", "price"): "prod_price",
                  ("production", "unit_price"): "prod_price", ("shipment", "unit_price"): "prod_price",
                  ("receipt", "amount"): "ship_amt", ("staff", "wage"): "wage", ("staffing", "agency_wage"): "wage",
                  ("staffing_agency", "wage"): "wage", ("staffing_agency", "ot_wage"): "wage",
-                 ("staffing_agency", "cost"): "wage"}
+                 ("staffing_agency", "cost"): "wage",
+                 ("freight", "cost"): "ship_amt", ("freight", "vat"): "ship_amt",
+                 ("quote", "name"): "cost", ("quote", "partner"): "cost", ("quote", "data"): "cost"}
+AI_JSON_MONEY = {"purchase_order": ("items", "receipts"), "sales_order": ("items",)}   # 수량과 단가가 섞인 JSON 컬럼
+MONEY_LABELS = {"mat_price": "자재 단가", "mat_amt": "자재 매입·발주 금액", "prod_price": "제품 단가", "prod_amt": "생산 금액",
+                "ship_amt": "출고·매출·운송 금액", "stock_amt": "재고 금액", "wage": "시급", "labor_amt": "노무비", "cost": "원가·견적"}
+# AI가 조회하는 컬럼이 실제로 쓰는 금액 권한 종류 (승인 창에 나오는 항목)
+AI_MONEY_KEYS = [k for k in MONEY_FINE if k in set(AI_MONEY_COLS.values())]
 # 분류 라벨 컬럼 — 실제 값 목록을 AI에 알려준다 (업무 수치·이름은 보내지 않음)
 AI_CODE_COLS = [("material", "status"), ("material", "kind"), ("product", "status"), ("product", "category"),
                 ("partner", "status"), ("partner", "type"), ("staff", "status"), ("staff", "kind"),
@@ -8725,7 +8738,9 @@ AI_SCHEMA_OUT = {"type": "OBJECT", "properties": {
     "note": {"type": "STRING"},
     "chart": {"type": "STRING", "enum": ["none", "bar", "line"]},
     "x": {"type": "STRING"},
-    "y": {"type": "ARRAY", "items": {"type": "STRING"}}},
+    "y": {"type": "ARRAY", "items": {"type": "STRING"}},
+    "need_money": {"type": "BOOLEAN"},
+    "money_keys": {"type": "ARRAY", "items": {"type": "STRING"}}},
     "required": ["answerable", "sql", "title", "chart"]}
 
 
@@ -8733,6 +8748,49 @@ def _ai_allowed(user):
     if user["role"] == "admin":
         return True
     return user.get("username", "") in [x for x in get_app_setting("ai_users", "").split(",") if x]
+
+
+def _ai_money_map():
+    """AI 답변에서만 금액을 볼 수 있게 승인한 내역 {아이디: [권한 키]} — 화면 금액 권한(money_perms)과는 별개."""
+    try:
+        d = json.loads(get_app_setting("ai_money", "") or "{}")
+        return {k: [x for x in v if x in AI_MONEY_KEYS] for k, v in d.items() if isinstance(v, list)} if isinstance(d, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _ai_money(user):
+    """이 사용자가 AI 답변에서 볼 수 있는 금액 종류 = 화면 금액 권한 + AI 전용 승인."""
+    return money_set(user) | set(_ai_money_map().get(user.get("username", ""), []))
+
+
+def _ai_state(user):
+    """화면 폴링용 요약. 관리자: 승인 대기 건수 / 사용자: 사용 가능·금액 종류·내 요청 상태."""
+    con = connect()
+    try:
+        if user["role"] == "admin":
+            return {"wait": con.execute("""SELECT COUNT(*) c FROM ai_req r JOIN users u ON u.username=r.username
+                        WHERE r.status='wait' AND u.role!='admin'""").fetchone()["c"]}
+        req = {r["kind"]: r["status"] for r in con.execute("SELECT kind, status FROM ai_req WHERE username=?", (user.get("username", ""),))}
+    finally:
+        con.close()
+    return {"on": bool(get_app_setting("ai_key", "")), "allowed": _ai_allowed(user), "money": sorted(_ai_money(user)), "req": req}
+
+
+def _ai_forget(username):
+    """계정 삭제·재생성 시 그 아이디의 AI 승인·요청을 지운다."""
+    us = [x for x in get_app_setting("ai_users", "").split(",") if x]
+    if username in us:
+        set_app_setting("ai_users", ",".join(x for x in us if x != username))
+    mm = _ai_money_map()
+    if mm.pop(username, None) is not None:
+        set_app_setting("ai_money", json.dumps(mm, ensure_ascii=False))
+    con = connect()
+    try:
+        con.execute("DELETE FROM ai_req WHERE username=?", (username,))
+        con.commit()
+    finally:
+        con.close()
 
 
 def _ai_schema_text():
@@ -8787,6 +8845,22 @@ def _ai_schema_text():
 
 class AIError(Exception):
     pass
+
+
+class AIMoneyBlocked(Exception):
+    """승인받지 않은 금액 컬럼을 쓰는 조회 — keys = 필요한 금액 권한"""
+    def __init__(self, keys):
+        super().__init__("money")
+        self.keys = [k for k in MONEY_FINE if k in keys]
+
+
+_PO_MONEY = ("price", "amount", "amt", "vat", "sum", "total")
+
+
+def _strip_money(v):
+    if isinstance(v, dict):
+        return {k: _strip_money(x) for k, x in v.items() if k not in _PO_MONEY}
+    return [_strip_money(x) for x in v] if isinstance(v, list) else v
 
 
 def _gemini_call(key, model, system, text):
@@ -8856,23 +8930,46 @@ def _gemini(key, system, text):
 
 
 def _ai_run_sql(sql, user):
-    """AI가 만든 SQL을 읽기 전용 연결 + 권한 검사(authorizer)로 실행. 차단 테이블은 오류, 금액 권한 없는 컬럼은 빈 값."""
+    """AI가 만든 SQL을 읽기 전용 연결 + 권한 검사(authorizer)로 실행. 차단 테이블은 오류,
+    승인 없는 금액 컬럼을 쓰면 결과를 아예 돌려주지 않고 AIMoneyBlocked."""
     import db as dbm
     s = (sql or "").strip().rstrip(";").strip()
     if not re.match(r"(?is)^(select|with)\b", s):
         raise AIError("조회(SELECT) 문이 아니라 실행하지 않았습니다")
     con = sqlite3.connect(Path(dbm.DB_PATH).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
     try:
+        perms, blocked = _ai_money(user), set()
+        # 발주·수주 품목은 수량과 단가가 한 JSON에 있다 → 단가를 지운 임시 사본으로 바꿔 '수량' 질문은 답할 수 있게
+        for tbl, jcols in AI_JSON_MONEY.items():
+            need = AI_MONEY_COLS[(tbl, jcols[0])]
+            if need in perms:
+                continue
+            tcols = [r[1] for r in con.execute(f"PRAGMA table_info({tbl})")]
+            data = []
+            for r in con.execute(f"SELECT * FROM {tbl}").fetchall():
+                row = dict(zip(tcols, r))
+                for c in jcols:
+                    try:
+                        row[c] = json.dumps(_strip_money(json.loads(row.get(c) or "[]")), ensure_ascii=False)
+                    except ValueError:
+                        row[c] = "[]"
+                data.append([row[c] for c in tcols])
+            con.execute(f"CREATE TEMP TABLE {tbl}(" + ",".join(f'"{c}"' for c in tcols) + ")")
+            con.executemany(f"INSERT INTO temp.{tbl} VALUES({','.join('?' * len(tcols))})", data)
+            con.commit()
+            k = "(?:price|amount|amt|vat)"   # JSON에서 단가를 꺼내려는 SQL ('$.price', ->>'price' 등)
+            if re.search(rf"(?i)\b{tbl}\b", s) and re.search(rf"""(?i)'(?:\$[^']*\.)?{k}'|"\$[^"]*\.{k}\"""", s):
+                blocked.add(need)
         con.execute("PRAGMA query_only=ON")
-        perms = money_set(user)
         ok_actions = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, getattr(sqlite3, "SQLITE_RECURSIVE", 33)}
 
         def auth(action, a1, a2, dbname, src):
             if action == sqlite3.SQLITE_READ:
                 if a1 in AI_BLOCK_TABLES or (a1 or "").startswith("sqlite_"):
                     return sqlite3.SQLITE_DENY
-                need = AI_MONEY_COLS.get((a1, a2))
+                need = AI_MONEY_COLS.get(((a1 or "").lower(), (a2 or "").lower())) if dbname != "temp" else None
                 if need and need not in perms:
+                    blocked.add(need)
                     return sqlite3.SQLITE_IGNORE
                 return sqlite3.SQLITE_OK
             return sqlite3.SQLITE_OK if action in ok_actions else sqlite3.SQLITE_DENY
@@ -8881,6 +8978,8 @@ def _ai_run_sql(sql, user):
         deadline = time.time() + 10
         con.set_progress_handler(lambda: 1 if time.time() > deadline else 0, 20000)
         cur = con.execute(s)
+        if blocked:
+            raise AIMoneyBlocked(blocked)
         cols = [d[0] for d in cur.description or []]
         got = cur.fetchmany(2001)
         out = [[round(v, 4) if isinstance(v, float) else v for v in r] for r in got[:2000]]
@@ -8921,16 +9020,104 @@ def ai_config_get(request: Request):
     key = get_app_setting("ai_key", "")
     out = {"enabled": bool(key), "allowed": _ai_allowed(u), "model": get_app_setting("ai_model", AI_MODELS[0]),
            "models": AI_MODELS, "daily_limit": int(get_app_setting("ai_daily_limit", "100") or 100),
-           "used_today": _ai_used_today(), "examples": AI_EXAMPLES}
+           "used_today": _ai_used_today(), "examples": _ai_examples(u), "state": _ai_state(u)}
     if u["role"] == "admin":
         con = connect()
         try:
-            names = [r["username"] for r in con.execute("SELECT username FROM users WHERE role!='admin' ORDER BY id")]
+            urows = rows(con.execute("SELECT username, role, money_perms FROM users WHERE role!='admin' ORDER BY id"))
+            reqs = rows(con.execute("""SELECT r.id, r.at, r.username, r.kind, r.keys, r.question FROM ai_req r
+                JOIN users u ON u.username=r.username WHERE r.status='wait' AND u.role!='admin' ORDER BY r.id"""))
         finally:
             con.close()
+        names = [r["username"] for r in urows]
+        out.update({"money_labels": [[k, MONEY_LABELS[k]] for k in AI_MONEY_KEYS], "money": _ai_money_map(),
+                    "screen_money": {r["username"]: sorted(money_set(r)) for r in urows}, "requests": reqs})
         out.update({"key_set": bool(key), "key_hint": ("…" + key[-4:]) if key else "",
                     "users": [x for x in get_app_setting("ai_users", "").split(",") if x], "all_users": names})
     return out
+
+
+def _ai_examples(user):
+    """금액을 못 보는 사용자에게는 금액 예시 질문 대신 수량 질문을 보여 준다."""
+    if "mat_amt" in _ai_money(user):
+        return AI_EXAMPLES
+    return [x.replace("거래처별 매입 합계", "자재별 입고 수량") for x in AI_EXAMPLES]
+
+
+def _ai_req_settle(by):
+    """설정에서 직접 허용한 계정의 대기 요청은 승인 처리로 정리."""
+    us, mm = [x for x in get_app_setting("ai_users", "").split(",") if x], _ai_money_map()
+    con = connect()
+    try:
+        for r in con.execute("SELECT id, username, kind, keys FROM ai_req WHERE status='wait'").fetchall():
+            ks = [k for k in (r["keys"] or "").split(",") if k]
+            done = r["username"] in us if r["kind"] == "use" else bool(ks) and set(ks) <= set(mm.get(r["username"], []))
+            if done:
+                con.execute("UPDATE ai_req SET status='ok', done_at=datetime('now','localtime'), done_by=? WHERE id=?", (by, r["id"]))
+        con.commit()
+    finally:
+        con.close()
+
+
+@app.post("/api/ai/request")
+def ai_request(request: Request, body: dict):
+    """일반 사용자 → 관리자 승인 요청 (use=AI 사용, money=AI 답변에서 금액 보기). 같은 종류는 한 건으로 합친다."""
+    u = request.state.user
+    kind = body.get("kind")
+    if kind not in ("use", "money"):
+        raise HTTPException(400, "요청 종류가 올바르지 않습니다")
+    if u["role"] == "admin" or (kind == "use" and _ai_allowed(u)):
+        return {"ok": True, "already": True}
+    have = _ai_money(u)
+    keys = [k for k in AI_MONEY_KEYS if k in (body.get("keys") or []) and k not in have] if kind == "money" else []
+    q, name = str(body.get("question") or "").strip()[:300], u.get("username", "")
+    con = connect()
+    try:
+        old = con.execute("SELECT keys, status FROM ai_req WHERE username=? AND kind=?", (name, kind)).fetchone()
+        if old and old["status"] == "wait":   # 이미 대기 중 → 필요한 금액 종류만 더한다
+            keys = [k for k in AI_MONEY_KEYS if k in keys or k in (old["keys"] or "").split(",")]
+        con.execute("""INSERT INTO ai_req(username, kind, keys, question) VALUES(?,?,?,?)
+            ON CONFLICT(username, kind) DO UPDATE SET keys=excluded.keys, question=excluded.question, status='wait',
+              at=datetime('now','localtime'), done_at='', done_by=''""", (name, kind, ",".join(keys), q))
+        con.commit()
+    finally:
+        con.close()
+    return {"ok": True, "state": _ai_state(u)}
+
+
+@app.post("/api/ai/request/{rid}")
+def ai_request_decide(request: Request, rid: int, body: dict):
+    """승인 요청 처리(admin) — action ok/no. 금액 승인은 AI 답변에만 적용되고 다른 화면의 금액 권한은 바뀌지 않는다."""
+    require_admin(request)
+    act = body.get("action")
+    if act not in ("ok", "no"):
+        raise HTTPException(400, "처리 방법이 올바르지 않습니다")
+    con = connect()
+    try:
+        r = con.execute("""SELECT r.* FROM ai_req r JOIN users u ON u.username=r.username
+                           WHERE r.id=? AND r.status='wait' AND u.role!='admin'""", (rid,)).fetchone()
+        if not r:
+            raise HTTPException(404, "이미 처리되었거나 없는 요청입니다")
+        keys = [k for k in AI_MONEY_KEYS if k in (body.get("keys") or [])]
+        if act == "ok" and r["kind"] == "money" and not keys:
+            raise HTTPException(400, "보여 줄 금액 종류를 하나 이상 체크하세요")
+        con.execute("UPDATE ai_req SET status=?, done_at=datetime('now','localtime'), done_by=? WHERE id=?",
+                    (act, request.state.user.get("username", ""), rid))
+        audit(con, "ai_request", f"AI {'사용' if r['kind'] == 'use' else '금액 보기'} {'승인' if act == 'ok' else '거절'}: {r['username']}"
+              + (" — " + ", ".join(MONEY_LABELS[k] for k in keys) if act == "ok" and keys else ""))
+        con.commit()
+        name, kind = r["username"], r["kind"]
+    finally:
+        con.close()
+    if act == "ok":
+        us = [x for x in get_app_setting("ai_users", "").split(",") if x]
+        if name not in us:   # 금액 승인도 AI 사용이 전제
+            set_app_setting("ai_users", ",".join(us + [name]))
+        if kind == "money":
+            mm = _ai_money_map()
+            mm[name] = [k for k in AI_MONEY_KEYS if k in keys or k in mm.get(name, [])]
+            set_app_setting("ai_money", json.dumps(mm, ensure_ascii=False))
+    return {"ok": True}
 
 
 @app.post("/api/ai/config")
@@ -8953,6 +9140,10 @@ def ai_config_set(request: Request, body: dict):
         set_app_setting("ai_daily_limit", str(max(1, min(1000, int(body["daily_limit"] or 100)))))
     if body.get("users") is not None:
         set_app_setting("ai_users", ",".join(str(x) for x in body["users"] if x))
+    if isinstance(body.get("money"), dict):
+        set_app_setting("ai_money", json.dumps({str(k): [x for x in AI_MONEY_KEYS if x in v]
+                        for k, v in body["money"].items() if isinstance(v, list) and any(x in AI_MONEY_KEYS for x in v)}, ensure_ascii=False))
+    _ai_req_settle(request.state.user.get("username", ""))
     con = connect()
     try:
         audit(con, "ai_config", "AI 설정 변경" + (" (키 변경)" if body.get("key") or body.get("clear_key") else ""))
@@ -8973,6 +9164,25 @@ def ai_test(request: Request):
     except AIError as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "model": mdl, "title": r.get("title", "")}
+
+
+def _ai_money_rule(user):
+    """금액 승인이 없는 사용자 — 쓸 수 없는 컬럼을 AI에 알려 준다 (실제 차단은 _ai_run_sql의 authorizer가 한다)."""
+    lack = [k for k in AI_MONEY_KEYS if k not in _ai_money(user)]
+    if not lack:
+        return "need_money는 항상 false.\n\n"
+    lines = []
+    for k in lack:
+        cols = [f"{t}.{c}" for (t, c), n in AI_MONEY_COLS.items() if n == k and t not in AI_JSON_MONEY]
+        if k == "mat_amt":
+            cols.append("purchase_order.items/receipts 안의 price (qty는 사용 가능)")
+        if k == "ship_amt":
+            cols.append("sales_order.items 안의 price (qty는 사용 가능)")
+        lines.append(f"  {k} ({MONEY_LABELS[k]}): " + ", ".join(cols))
+    return ("금액 제한 — 이 사용자는 아래 금액 컬럼을 볼 수 없다. SQL 어디에도 쓰지 말 것(SELECT * 금지):\n" + "\n".join(lines) + "\n"
+            "- 단가·금액·매출·매입액·원가·시급·운송비처럼 위 컬럼이 있어야만 답할 수 있는 질문이면 "
+            "need_money=true, answerable=false, sql='', money_keys=[필요한 키(위 영문 이름)].\n"
+            "- 수량·날짜·이름만으로 답할 수 있으면 need_money=false로 두고 금액 없이 답한다.\n\n")
 
 
 @app.post("/api/ai/ask")
@@ -9003,18 +9213,35 @@ def ai_ask(request: Request, body: dict):
               "- DB로 답할 수 없는 질문(데이터 없음·수정 요청·잡담)이면 answerable=false, sql='', note에 이유와 대신 물을 수 있는 예시.\n"
               "- chart: 날짜·주·월별 추이면 line, 항목별 비교면 bar, 아니면 none. x=x축 컬럼 별칭, y=숫자 컬럼 별칭 목록.\n"
               "- title: 결과 제목(짧게). note: 조회 기준 한 줄(예: 입고일 기준, 단가 미입력 제외).\n\n"
-              + AI_HINTS + "\n\nDB 구조:\n" + _ai_schema_text())
+              + _ai_money_rule(u) + AI_HINTS + "\n\nDB 구조:\n" + _ai_schema_text())
     sql = title = ""
     mdl = ""
+    lack = [k for k in AI_MONEY_KEYS if k not in _ai_money(u)]
+
+    def money_block(keys):   # 금액 승인 필요 안내 (결과는 돌려주지 않음)
+        keys = [k for k in lack if k in keys]
+        _ai_log(u.get("username", ""), q, sql, title, 0, False, "money_blocked", mdl)
+        return {"ok": False, "money_blocked": True, "keys": keys, "labels": [MONEY_LABELS[k] for k in keys],
+                "req": _ai_state(u).get("req", {}).get("money", "")}
     try:
         r, mdl = _gemini(key, system, q)
+        if lack and r.get("need_money"):
+            return money_block(r.get("money_keys") or [])
         if not r.get("answerable") or not (r.get("sql") or "").strip():
             _ai_log(u.get("username", ""), q, "", r.get("title", ""), 0, False, "unanswerable", mdl)
             return {"ok": False, "answerable": False, "note": r.get("note") or "DB 데이터로 답할 수 없는 질문입니다.",
-                    "examples": AI_EXAMPLES}
+                    "examples": _ai_examples(u)}
         sql, title = r["sql"], r.get("title") or q
         try:
-            cols, data, trunc = _ai_run_sql(sql, u)
+            try:
+                cols, data, trunc = _ai_run_sql(sql, u)
+            except AIMoneyBlocked as mb:   # 금액을 묻지 않았는데 AI가 금액 컬럼을 끼워 넣은 경우 → 빼고 한 번만 다시
+                r2, mdl = _gemini(key, system, f"질문: {q}\n이전 SQL:\n{sql}\n이 SQL은 이 사용자가 볼 수 없는 금액 컬럼을 썼다. "
+                                               "금액 없이 답할 수 있으면 금액 컬럼을 뺀 SQL로, 금액이 꼭 필요하면 need_money=true로 답하라.")
+                if r2.get("need_money") or not r2.get("answerable") or not (r2.get("sql") or "").strip():
+                    return money_block(mb.keys)
+                r, sql, title = r2, r2["sql"], r2.get("title") or title
+                cols, data, trunc = _ai_run_sql(sql, u)
         except AIError as e:
             if not str(e).startswith("SQL_ERROR:"):
                 raise
@@ -9028,6 +9255,8 @@ def ai_ask(request: Request, body: dict):
                 cols, data, trunc = _ai_run_sql(sql, u)
             except AIError as e2:
                 raise AIError("조회에 실패했습니다 — 질문을 조금 바꿔 다시 해보세요" if str(e2).startswith("SQL_ERROR:") else str(e2))
+    except AIMoneyBlocked as mb:
+        return money_block(mb.keys)
     except AIError as e:
         _ai_log(u.get("username", ""), q, sql, title, 0, False, str(e), mdl)
         raise HTTPException(400, str(e))

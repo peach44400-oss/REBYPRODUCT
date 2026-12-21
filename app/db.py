@@ -448,6 +448,18 @@ CREATE TABLE IF NOT EXISTS freight (
 );
 CREATE INDEX IF NOT EXISTS idx_freight_date ON freight(date);
 -- AI 자주 쓰는 질문 (사용자별 ☆)
+CREATE TABLE IF NOT EXISTS ai_req (
+  id INTEGER PRIMARY KEY,
+  at TEXT DEFAULT (datetime('now','localtime')),
+  username TEXT NOT NULL,
+  kind TEXT NOT NULL,              -- use=AI 사용 / money=AI 답변에서 금액 보기
+  keys TEXT DEFAULT '',            -- money: 필요한 금액 권한(MONEY_FINE, 쉼표)
+  question TEXT DEFAULT '',
+  status TEXT DEFAULT 'wait',      -- wait / ok / no
+  done_at TEXT DEFAULT '',
+  done_by TEXT DEFAULT '',
+  UNIQUE(username, kind)
+);
 CREATE TABLE IF NOT EXISTS ai_fav (
   id INTEGER PRIMARY KEY,
   username TEXT NOT NULL,

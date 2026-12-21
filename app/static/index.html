@@ -3275,6 +3275,7 @@
       <button class="btn ghost sm" id="aiCfgBtn" style="display:none;">⚙ AI 설정</button>
     </div>
     <p class="hint" style="margin:6px 0 10px;">평소 말투로 물어보세요 — 예: "이번 달 거래처별 매입 합계", "어제 달광도넛 몇 개 만들었어?" · AI에게는 <b>질문 문장과 DB 구조만</b> 보내고, 실제 수량·금액은 이 PC에서만 조회합니다.</p>
+    <div id="aiReqBar" style="display:none; background:#fff7e6; border:1px solid #f3d19c; border-radius:8px; padding:8px 12px; margin-bottom:10px; font-size:13px;"></div>
     <div style="display:flex; gap:8px;">
       <input id="aiQ" class="inp" autocomplete="off" maxlength="500" placeholder="무엇이 궁금하세요? (Enter)" style="flex:1; font-size:14px; padding:9px 12px;">
       <button class="btn primary" id="aiAsk">묻기</button>
@@ -3290,6 +3291,7 @@
 <div class="overlay" id="aiCfgOverlay" style="z-index:65;">
   <div class="modal" style="width:min(620px, 95vw);">
     <h3>⚙ AI 설정 <span class="auto" style="font-size:12px; font-weight:400;">Google Gemini 무료 등급</span></h3>
+    <div id="aiReqBox" style="display:none; margin-bottom:12px;"></div>
     <div class="hint" style="background:#fff7e6; border:1px solid #f3d19c; border-radius:8px; padding:8px 10px; margin-bottom:10px; line-height:1.6;">
       <b>요금이 나오지 않게 하려면</b> AI Studio(aistudio.google.com)에서 <b>[Set up billing / 결제 설정]을 누르지 마세요.</b>
       결제 계정이 없는 무료 키는 한도를 넘어도 요청이 거절될 뿐 요금이 청구되지 않습니다. 이 앱은 무료 등급 모델만 쓰고, 하루 질문 수도 아래 상한으로 한 번 더 막습니다.</div>
@@ -3299,8 +3301,9 @@
           <button class="btn ghost sm" id="aiKeyDel" style="color:var(--crit);">키 삭제</button></div></div>
       <div class="fld"><label>모델 (무료 등급)</label><select id="aiModel"></select></div>
       <div class="fld"><label>하루 질문 상한 (전체)</label><input id="aiLimit" type="number" min="1" max="1000"></div>
-      <div class="fld" style="grid-column:1/-1;"><label>AI 사용을 허용할 계정 <span class="auto">(관리자는 항상 사용 가능)</span></label>
-        <div id="aiUsers" style="display:flex; flex-wrap:wrap; gap:10px; font-size:13px;"></div></div>
+      <div class="fld" style="grid-column:1/-1;"><label>AI 사용을 허용할 계정 · 금액 보기 <span class="auto">(관리자는 항상 전부 가능)</span></label>
+        <div id="aiUsers" style="font-size:13px; max-height:260px; overflow:auto;"></div>
+        <div class="auto" style="font-size:11.5px; margin-top:4px;">금액 보기는 <b>AI 답변에만</b> 적용됩니다 — 다른 화면의 금액 표시는 [기준정보 &gt; 사용자]의 금액 권한을 따릅니다. 회색 체크는 그 권한으로 이미 볼 수 있는 항목입니다.</div></div>
     </div>
     <div id="aiTestMsg" style="font-size:12.5px; margin-top:8px;"></div>
     <details style="margin-top:10px;"><summary style="cursor:pointer; font-size:12.5px; font-weight:700;">최근 질문 기록</summary>

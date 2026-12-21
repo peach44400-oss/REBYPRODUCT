@@ -12380,7 +12380,74 @@ const AI = { cfg: null, last: null, favs: [] };
 async function aiInit() {
   try { AI.cfg = await api("/api/ai/config"); } catch (e) { AI.cfg = null; }
   const c = AI.cfg;
-  $("aiFab").style.display = c && c.allowed && (c.enabled || ROLE === "admin") ? "" : "none";
+  // 승인 전 사용자에게도 버튼을 보여 준다 — 누르면 승인 요청 화면
+  $("aiFab").style.display = c && (c.enabled || ROLE === "admin") ? "" : "none";
+  AI.state = (c && c.state) || {};
+  aiFabBadge();
+}
+// 관리자: 승인 대기 건수 배지
+function aiFabBadge() {
+  const n = ROLE === "admin" ? Number((AI.state || {}).wait) || 0 : 0;
+  $("aiFab").innerHTML = "✨ AI에게 묻기" + (n ? ` <span style="background:#e03131; color:#fff; border-radius:999px; padding:1px 7px; font-size:11.5px;">승인 요청 ${n}</span>` : "");
+}
+// 20초 폴링(/api/me)에서 AI 상태가 바뀌었으면 바로 반영 — 사용자: 승인·거절 안내 / 관리자: 새 요청 알림
+async function aiStatePoll(st) {
+  if (!st || !AI.state) return;
+  const old = AI.state; if (JSON.stringify(old) === JSON.stringify(st)) return;
+  if (ROLE === "admin") {
+    AI.state = st; aiFabBadge();
+    if ((st.wait || 0) > (old.wait || 0)) toast(`🙋 AI 승인 요청이 ${st.wait}건 있습니다 — [✨ AI에게 묻기]에서 처리하세요`);
+    if ($("aiOverlay").classList.contains("on")) aiAdminBar();
+    return;
+  }
+  const was = (old.req || {}), now = (st.req || {});
+  if (st.allowed && !old.allowed) toast("✅ AI에게 묻기 사용이 승인되었습니다");
+  else if ((st.money || []).length > (old.money || []).length) toast("✅ AI 답변에서 금액 보기가 승인되었습니다 — 다시 질문해 보세요");
+  else if (["use", "money"].some(k => now[k] === "no" && was[k] !== "no")) toast("AI 승인 요청이 거절되었습니다 — 관리자에게 문의하세요");
+  await aiInit();
+  if ($("aiOverlay").classList.contains("on")) aiGate();
+}
+// 승인 전이면 질문칸 대신 승인 요청 안내
+function aiGate() {
+  const c = AI.cfg || {}, ok = !!c.allowed;
+  $("aiQ").disabled = $("aiAsk").disabled = !ok;
+  $("aiChips").style.display = ok ? "flex" : "none";
+  $("aiUsage").textContent = ok ? aiUsageText() : "";
+  if (ok) { if (AI.gated) { AI.gated = false; $("aiResult").innerHTML = ""; aiRenderChips(); } return true; }
+  AI.gated = true; AI.last = null;
+  const st = ((AI.state || {}).req || {}).use;
+  $("aiResult").innerHTML = `<div style="padding:26px 16px; text-align:center; line-height:1.7;">
+    <div style="font-size:30px;">🔒</div><div style="font-size:15px; font-weight:800;">AI에게 묻기는 관리자 승인 후 사용할 수 있습니다</div>
+    ${st === "wait" ? `<div style="color:#b45f06; font-weight:700; margin-top:6px;">⏳ 승인 요청을 보냈습니다 — 관리자가 승인하면 바로 사용할 수 있습니다</div>`
+      : `<div class="auto" style="margin:4px 0 12px;">${st === "no" ? "이전 요청이 거절되었습니다 — 관리자에게 문의하세요." : "아래 버튼을 누르면 관리자에게 요청이 갑니다."}</div>
+         <button class="btn primary" data-aireq="use">🙋 ${st === "no" ? "다시 요청하기" : "사용 승인 요청"}</button>`}</div>`;
+  return false;
+}
+// 금액 승인이 필요한 질문의 답 자리
+function aiMoneyBlockHtml(r) {
+  const what = (r.labels || []).length ? `<b>${esc(r.labels.join(", "))}</b>` : "<b>가격·금액</b>";
+  return `<div style="border:1px solid #f3d19c; background:#fff7e6; border-radius:10px; padding:16px; line-height:1.7;">
+    <div style="font-size:15px; font-weight:800;">🔒 가격·금액이 필요한 질문입니다 — 관리자에게 문의하세요</div>
+    <div style="font-size:13px;">${what} 보기 승인이 없어 결과를 보여 드리지 않았습니다. 수량·날짜만 묻는 질문은 지금도 답할 수 있습니다.</div>
+    <div style="margin-top:10px;">${r.req === "wait" ? `<span style="color:#b45f06; font-weight:700;">⏳ 금액 보기 승인을 요청해 둔 상태입니다</span> ` : ""}
+      <button class="btn ${r.req === "wait" ? "ghost sm" : "primary"}" data-aireq="money">🙋 ${r.req === "wait" ? "이 질문으로 다시 요청" : "금액 보기 승인 요청"}</button></div></div>`;
+}
+async function aiRequest(kind) {
+  const b = AI.blocked || {};
+  try {
+    const r = await api("/api/ai/request", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(kind === "money" ? { kind, keys: b.keys || [], question: b.q || "" } : { kind }) });
+    toast(r.already ? "이미 승인되어 있습니다" : "🙋 관리자에게 승인 요청을 보냈습니다");
+    await aiInit();
+    if (kind === "use") aiGate();
+    else { AI.blocked = { ...b, req: "wait" }; $("aiResult").innerHTML = aiMoneyBlockHtml(AI.blocked); }
+  } catch (e) { }
+}
+// 관리자 — 질문 창 위쪽 승인 대기 안내
+function aiAdminBar() {
+  const n = ROLE === "admin" ? Number((AI.state || {}).wait) || 0 : 0;
+  $("aiReqBar").style.display = n ? "" : "none";
+  $("aiReqBar").innerHTML = n ? `🙋 <b>AI 승인 요청 ${n}건</b>이 기다리고 있습니다 <button class="btn sm" id="aiReqOpen" style="margin-left:8px;">확인하고 처리하기</button>` : "";
 }
 function aiUsageText() {
   const c = AI.cfg; if (!c) return "";
@@ -12392,11 +12459,13 @@ async function openAi() {
   $("aiCfgBtn").style.display = ROLE === "admin" ? "" : "none";
   try { AI.favs = await api("/api/ai/fav"); } catch (e) { AI.favs = []; }
   aiRenderChips();
-  if (!AI.last) $("aiResult").innerHTML = AI.cfg && !AI.cfg.enabled
+  aiAdminBar();
+  if (aiGate() && !AI.last && !AI.blocked) $("aiResult").innerHTML = AI.cfg && !AI.cfg.enabled
     ? `<div class="auto" style="padding:14px;">관리자가 <b>[⚙ AI 설정]</b>에서 API 키를 등록하면 사용할 수 있습니다.</div>` : "";
   $("aiOverlay").classList.add("on");
-  setTimeout(() => $("aiQ").focus(), 60);
+  setTimeout(() => { if (!$("aiQ").disabled) $("aiQ").focus(); }, 60);
 }
+$("aiReqBar").addEventListener("click", e => { if (e.target.closest("#aiReqOpen")) openAiCfg(); });
 window.closeAi = () => $("aiOverlay").classList.remove("on");
 $("aiFab").onclick = openAi;
 function aiRenderChips() {
@@ -12417,13 +12486,14 @@ $("aiAsk").onclick = aiAsk;
 async function aiAsk() {
   const q = $("aiQ").value.trim();
   if (!q) return toast("질문을 입력해주세요");
-  $("aiAsk").disabled = true;
+  $("aiAsk").disabled = true; AI.blocked = null;
   $("aiResult").innerHTML = `<div class="auto" style="padding:16px;">⏳ 조회 방법을 만드는 중… (10초 안팎)</div>`;
   let r;
   try {   // api()는 오류 문구를 토스트로만 보여서, 여기선 직접 받아 결과 칸에 크게 표시
     const resp = await fetch("/api/ai/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q }) });
     if (resp.status === 401) { showLogin(""); throw new Error("다시 로그인해주세요"); }
     const j = await resp.json().catch(() => ({}));
+    if (resp.status === 403) { await aiInit(); if (!aiGate()) return; }   // 그사이 승인이 해제됨
     if (!resp.ok) throw new Error(typeof j.detail === "string" ? j.detail : "질문에 실패했습니다");
     r = j;
   } catch (e) {
@@ -12431,8 +12501,13 @@ async function aiAsk() {
       + aiExampleHelp();
     return;
   } finally {
-    $("aiAsk").disabled = false;
-    if (AI.cfg) { AI.cfg.used_today++; $("aiUsage").textContent = aiUsageText(); }
+    $("aiAsk").disabled = !!AI.gated;
+    if (AI.cfg && !AI.gated) { AI.cfg.used_today++; $("aiUsage").textContent = aiUsageText(); }
+  }
+  if (r.money_blocked) {
+    AI.last = null; AI.blocked = { q, keys: r.keys || [], labels: r.labels || [], req: r.req || "" };
+    $("aiResult").innerHTML = aiMoneyBlockHtml(AI.blocked);
+    return;
   }
   if (!r.ok) {
     AI.last = null;
@@ -12447,6 +12522,8 @@ function aiExampleHelp() {
   return `<div class="auto" style="padding:0 14px 10px; font-size:12.5px;">이렇게 물어보세요: ${ex.slice(0, 4).map(q => `<button class="uselink" data-aiq2="${esc(q)}">${esc(q)}</button>`).join(" · ")}</div>`;
 }
 $("aiResult").addEventListener("click", async e => {
+  const rq = e.target.closest("[data-aireq]");
+  if (rq) { rq.disabled = true; await aiRequest(rq.dataset.aireq); return; }
   const b2 = e.target.closest("[data-aiq2]");
   if (b2) { $("aiQ").value = b2.dataset.aiq2; aiAsk(); return; }
   if (e.target.closest("#aiFavAdd") && AI.last) {
@@ -12510,29 +12587,65 @@ async function openAiCfg() {
   $("aiKeyHint").textContent = c.key_set ? `(등록됨 ${c.key_hint})` : "(미등록)";
   $("aiModel").innerHTML = c.models.map(m => `<option value="${esc(m)}"${m === c.model ? " selected" : ""}>${esc(m)}${m === c.models[0] ? " (기본)" : ""}</option>`).join("");
   $("aiLimit").value = c.daily_limit;
-  $("aiUsers").innerHTML = (c.all_users || []).map(u => `<label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer; white-space:nowrap; width:auto; margin:0; font-weight:400;">
-    <input type="checkbox" data-aiuser="${esc(u)}"${(c.users || []).includes(u) ? " checked" : ""}> ${esc(u)}</label>`).join("") || '<span class="auto">관리자 외 계정이 없습니다</span>';
+  const LB = c.money_labels || [], LBL = Object.fromEntries(LB);
+  const mchk = (attr, on, lock) => LB.map(([k, l]) => { const lk = lock && lock.includes(k);
+    return `<label style="display:inline-flex; align-items:center; gap:4px; cursor:${lk ? "default" : "pointer"}; white-space:nowrap; width:auto; margin:0; font-weight:400; font-size:12.5px;${lk ? " color:var(--muted);" : ""}"
+      ${lk ? 'title="사용자 관리의 금액 권한으로 이미 볼 수 있습니다"' : ""}><input type="checkbox" ${attr} value="${k}"${lk || on.includes(k) ? " checked" : ""}${lk ? " disabled" : ""} style="width:auto;"> ${esc(l)}</label>`; }).join("");
+  // 승인 대기 요청
+  const rq = c.requests || [];
+  $("aiReqBox").style.display = rq.length ? "" : "none";
+  $("aiReqBox").innerHTML = rq.length ? `<div style="font-weight:800; margin-bottom:6px;">🙋 승인 요청 ${rq.length}건</div>` + rq.map(r => {
+    const ks = (r.keys || "").split(",").filter(Boolean), seen = (c.screen_money || {})[r.username] || [];
+    return `<div data-aireqrow="${r.id}" style="border:1px solid #f3d19c; background:#fffaf0; border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;"><b>${esc(r.username)}</b>
+        <span class="chip" style="font-size:11px;">${r.kind === "use" ? "✨ AI 사용" : "💰 AI 답변에서 금액 보기"}</span>
+        <span class="auto" style="font-size:11.5px;">${esc((r.at || "").slice(5, 16))}</span><span class="spacer"></span>
+        <button class="btn sm primary" data-aiok="${r.id}">승인</button><button class="btn ghost sm" data-aino="${r.id}" style="color:var(--crit);">거절</button></div>
+      ${r.question ? `<div style="font-size:12.5px; margin-top:4px;">질문: “${esc(r.question)}”</div>` : ""}
+      ${r.kind === "money" ? `<div class="auto" style="font-size:11.5px; margin:6px 0 3px;">보여 줄 금액 종류${ks.length ? " (질문에 필요한 항목이 체크되어 있습니다)" : "를 체크하세요"}</div>
+        <div style="display:flex; flex-wrap:wrap; gap:6px 14px;">${mchk("data-aireqk", ks, seen)}</div>` : ""}</div>`; }).join("") : "";
+  // 계정별 AI 사용 · 금액 보기
+  $("aiUsers").innerHTML = (c.all_users || []).map(u => {
+    const on = (c.money || {})[u] || [], seen = (c.screen_money || {})[u] || [], all = LB.map(x => x[0]).filter(k => on.includes(k) || seen.includes(k));
+    return `<div data-airow="${esc(u)}" style="display:flex; align-items:flex-start; gap:12px; border-bottom:1px solid var(--line-soft); padding:5px 0; width:100%;">
+      <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap; width:130px; margin:0; font-weight:600;">
+        <input type="checkbox" data-aiuser="${esc(u)}"${(c.users || []).includes(u) ? " checked" : ""} style="width:auto;"> ${esc(u)}</label>
+      <details style="flex:1;"><summary style="cursor:pointer; font-size:12.5px;">💰 금액 보기: ${all.length ? esc(all.map(k => LBL[k]).join(", ")) : '<span class="auto">안 보임</span>'}</summary>
+        <div style="display:flex; flex-wrap:wrap; gap:6px 14px; padding:6px 0 4px;">${mchk("data-aimoney", on, seen)}</div></details></div>`; }).join("") || '<span class="auto">관리자 외 계정이 없습니다</span>';
   $("aiTestMsg").textContent = "";
   try {
     const lg = await api("/api/ai/log?limit=30");
     $("aiLog").innerHTML = lg.length ? `<table style="font-size:11.5px;"><thead><tr><th>시각</th><th>사용자</th><th>질문</th><th class="r">행</th><th>결과</th></tr></thead><tbody>${lg.map(x =>
       `<tr><td class="num">${esc((x.at || "").slice(5, 16))}</td><td>${esc(x.username)}</td><td style="white-space:normal;">${esc(x.question)}</td><td class="r num">${x.rows}</td>
-       <td style="white-space:normal; color:${x.ok ? "var(--ok)" : "var(--crit)"};">${x.ok ? "성공" : esc(x.error === "unanswerable" ? "답할 수 없는 질문" : x.error)}</td></tr>`).join("")}</tbody></table>`
+       <td style="white-space:normal; color:${x.ok ? "var(--ok)" : "var(--crit)"};">${x.ok ? "성공" : esc(x.error === "unanswerable" ? "답할 수 없는 질문" : x.error === "money_blocked" ? "🔒 금액 승인 필요" : x.error)}</td></tr>`).join("")}</tbody></table>`
       : '<div class="auto">아직 기록이 없습니다</div>';
   } catch (e) { $("aiLog").innerHTML = ""; }
   $("aiCfgOverlay").classList.add("on");
 }
+$("aiReqBox").addEventListener("click", async e => {
+  const ok = e.target.closest("[data-aiok]"), no = e.target.closest("[data-aino]"); if (!ok && !no) return;
+  const id = ok ? ok.dataset.aiok : no.dataset.aino, row = e.target.closest("[data-aireqrow]");
+  const ks = [...row.querySelectorAll("[data-aireqk]")].filter(x => x.checked).map(x => x.value);
+  if (ok && row.querySelector("[data-aireqk]") && !ks.length) return toast("보여 줄 금액 종류를 하나 이상 체크하세요");
+  try {
+    await api("/api/ai/request/" + id, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: ok ? "ok" : "no", keys: ks }) });
+    toast(ok ? "✅ 승인했습니다 — 접속 중이면 20초 안에 적용됩니다" : "요청을 거절했습니다");
+  } catch (err) { }
+  await openAiCfg(); await aiInit(); aiAdminBar();
+});
 window.closeAiCfg = () => $("aiCfgOverlay").classList.remove("on");
 $("aiCfgBtn").onclick = openAiCfg;
 async function aiCfgSave(quiet) {
   const body = { model: $("aiModel").value, daily_limit: +$("aiLimit").value || 100,
-    users: [...document.querySelectorAll("#aiUsers [data-aiuser]")].filter(x => x.checked).map(x => x.dataset.aiuser) };
+    users: [...document.querySelectorAll("#aiUsers [data-aiuser]")].filter(x => x.checked).map(x => x.dataset.aiuser),
+    money: Object.fromEntries([...document.querySelectorAll("#aiUsers [data-airow]")].map(r => [r.dataset.airow,
+      [...r.querySelectorAll("[data-aimoney]")].filter(x => x.checked && !x.disabled).map(x => x.value)])) };
   const k = $("aiKey").value.trim(); if (k) body.key = k;
   try {
     await api("/api/ai/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     $("aiKey").value = "";
     if (!quiet) { toast("⚙ AI 설정을 저장했습니다"); }
-    await aiInit();
+    await aiInit(); aiAdminBar();
     const c = AI.cfg || {}; $("aiKeyHint").textContent = c.key_set ? `(등록됨 ${c.key_hint})` : "(미등록)";
     $("aiUsage").textContent = aiUsageText();
     return true;
@@ -13110,7 +13223,7 @@ async function startApp(me) {
   await navLayoutLoad();   // 관리자가 바꾼 왼쪽 메뉴 구성
   await loadDash();
   loadLowStock();   // 사이드바 '발주 필요' 알림 (자재 담당·admin)
-  aiInit();         // ✨ AI에게 묻기 버튼 (관리자 + 허용 계정)
+  aiInit();         // ✨ AI에게 묻기 버튼 (승인 전 계정은 승인 요청 화면)
   $("navPoStat").style.display = canStock ? "" : "none";   // 발주 현황 탭 — 자재 담당·admin
   $("postCompany").style.display = ROLE === "admin" ? "" : "none";   // 공급자 정보(회사·도장) — admin
   { const iv = $("navInvoice"); if (iv) iv.style.display = (canM("prod_price") || canM("ship_amt")) ? "" : "none"; }   // 거래명세서 — 단가 열람 권한
@@ -13130,6 +13243,7 @@ async function startApp(me) {
       if (r.status === 401) { location.reload(); return; }
       const me2 = await r.json();
       if ((me2.nav_ver || "") !== NAV.ver) navLayoutLoad();   // 관리자가 메뉴 구성을 바꿈 → 바로 반영
+      aiStatePoll(me2.ai);   // AI 승인 상태·승인 요청
       const mp2 = (me2.money_perms || []).slice().sort().join(",");
       if (me2.role !== ROLE || (me2.duty || "all") !== DUTY
           || (ROLE !== "admin" && mp2 !== [...MPERM].sort().join(","))) {
