@@ -8176,7 +8176,7 @@ function renderPoItems() {
         placeholder="🔍 자재 이름 검색" autocomplete="off" style="text-align:left; min-width:210px; width:100%;"></td>
       <td class="r"><input class="mini-input num" data-pf="qty" value="${it.qty ?? ""}" style="width:90px" inputmode="decimal"></td>
       <td class="auto">${esc(m.unit || "")}</td>
-      ${money ? `<td class="r"><input class="mini-input num" data-pf="price" value="${it.price ?? ""}" placeholder="${pr ? NF(pr) : "단가"}" style="width:90px" inputmode="decimal" title="비워 두면 최근 입고 단가(${pr ? NF(pr) : "없음"})로 저장"></td>
+      ${money ? `<td class="r"><input class="mini-input num" data-pf="price" value="${it.price ?? ""}" placeholder="${pr ? NF(pr) : "단가"}" style="width:90px" inputmode="decimal" title="비워 두면 최근 입고 단가(${pr ? NF(pr) : "없음"})로 저장 · 0을 적으면 무상(샘플) 0원"></td>
       <td class="r" data-pfsup>${pr && _num(it.qty) ? NF(Math.round(pr * _num(it.qty))) : "—"}</td>
       <td style="text-align:center; white-space:nowrap;"><label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer; font-size:12px;" title="체크 해제 = 면세 (부가세 0원)">
         <input type="checkbox" data-pf="vat" ${it.taxfree ? "" : "checked"} style="width:15px; height:15px;"><span data-pfvat class="${it.taxfree ? "auto" : ""}">${it.taxfree ? "면세" : (pr && _num(it.qty) ? NF(poVat(it)) : "10%")}</span></label></td>` : ""}
@@ -8717,7 +8717,7 @@ function openPoRecv(h) {
     <td class="r" style="font-weight:700; color:${rem > 0 ? "#B45309" : "var(--ok)"};">${rem > 0 ? NF(rem) : "✔"}</td>
     <td class="r"><input class="mini-input num" data-prf="qty" value="${rem > 0 ? rem : ""}" placeholder="0" style="width:80px" inputmode="decimal"></td>
     <td><input class="mini-input datepick" type="text" readonly data-prf="expiry" placeholder="📅 공통값" style="width:118px; text-align:left;"></td>
-    ${money ? `<td class="r"><input class="mini-input num" data-prf="price" value="${it.price || ""}" placeholder="단가" style="width:90px" inputmode="decimal"></td>` : ""}
+    ${money ? `<td class="r"><input class="mini-input num" data-prf="price" value="${it.free ? 0 : (it.price || "")}" placeholder="단가" title="0 = 무상(샘플)" style="width:90px" inputmode="decimal"></td>` : ""}
     <td><button type="button" class="btn ghost sm" data-prsplit="${i}" title="같은 품목을 유통기한별로 나눠 입고 — 줄 추가">＋ 나누기</button></td>
   </tr>`; }).join("");
   $("poRecvOverlay").classList.add("on");
@@ -8749,11 +8749,11 @@ $("poRecvSave").onclick = async () => {
     const i = +tr.dataset.pri, it = h.items[i];
     const qEl = tr.querySelector('[data-prf="qty"]'), pEl = tr.querySelector('[data-prf="price"]');
     const eEl = tr.querySelector('[data-prf="expiry"]');
-    if (pEl) priceOf[i] = _num(pEl.value);
+    if (pEl) priceOf[i] = pEl.value.trim() === "" ? null : _num(pEl.value);   // 비움 = 발주 단가, 0 = 무상
     return { i, name: it.name, unit: it.unit || "", remain: it.remain != null ? it.remain : it.qty,
       qty: _num(qEl.value), expiry: eEl ? eEl.value.trim() : "", split: !!tr.dataset.split };
   });
-  rowsIn.forEach(x => { x.price = priceOf[x.i] || 0; });
+  rowsIn.forEach(x => { x.price = priceOf[x.i] ?? null; });
   const items = rowsIn.filter(x => x.qty > 0);
   if (!items.length) return toast("이번에 들어온 수량을 1개 이상 입력해주세요");
   if (rowsIn.some(x => x.split && x.qty > 0 && !x.expiry))

@@ -43,7 +43,7 @@ CHAT_DIR.mkdir(exist_ok=True)
 BACKUP_DIR = DATA_BASE / "백업"          # DB 자동/수동 백업
 
 # ── 앱 버전 & 자동 업데이트 ────────────────────────────
-APP_VERSION = "1.141.0"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
+APP_VERSION = "1.141.3"   # 새 버전 배포 시 이 값을 올리고 version.json의 version과 맞춘다
 # 업데이트 진행 상태 — 관리자가 업데이트를 시작하면 True. 접속자 폴링(presence)이 이 값을 받아 화면에 안내한다.
 _UPDATE_STATE = {"updating": False, "version": ""}
 # 새 버전 정보(version.json)를 읽어올 주소.
@@ -3192,7 +3192,7 @@ def po_enrich(po, money=True):
         for x in rc.get("items") or []:
             i, xq = x.get("i"), float(x.get("qty") or 0)
             got[i] = got.get(i, 0.0) + xq
-            xp = float(x.get("price") or 0) or (float(items[i].get("price") or 0) if isinstance(i, int) and 0 <= i < len(items) else 0)
+            xp = 0.0 if x.get("free") else float(x.get("price") or 0) or (float(items[i].get("price") or 0) if isinstance(i, int) and 0 <= i < len(items) else 0)
             got_amt[i] = got_amt.get(i, 0.0) + xq * xp
     supply = vat = amount = oq = rq = 0.0
     full = bool(items)
@@ -3313,12 +3313,17 @@ def po_save(request: Request, body: dict):
             if qty <= 0:
                 continue
             pr = it.get("price")
+            # 단가를 0으로 직접 적으면 무상(샘플 등) — 비워 둔 경우에만 이전·최근 단가로 채운다
+            free = pr not in (None, "") and float(str(pr).replace(",", "") or 0) == 0
             pr = float(str(pr).replace(",", "")) if pr not in (None, "") else 0.0
-            if pr <= 0:
+            if pr <= 0 and not free:
                 pr = float(oldp.get(mid) or 0) or float(lastp.get(mid) or 0) or float(mt["unit_price"] or 0)
-            clean.append({"material_id": mid, "code": mt["code"], "name": mt["name"], "spec": mt["spec"] or "",
-                          "unit": mt["unit"] or "", "qty": qty, "price": pr,   # 발주 단가 스냅샷
-                          "taxfree": bool(it["taxfree"]) if "taxfree" in it else bool(mt["taxfree"])})
+            row = {"material_id": mid, "code": mt["code"], "name": mt["name"], "spec": mt["spec"] or "",
+                   "unit": mt["unit"] or "", "qty": qty, "price": max(pr, 0.0),   # 발주 단가 스냅샷
+                   "taxfree": bool(it["taxfree"]) if "taxfree" in it else bool(mt["taxfree"])}
+            if free:
+                row["free"] = True
+            clean.append(row)
         if not clean:
             raise HTTPException(400, "발주 품목이 없습니다 — 자재와 수량을 입력해주세요")
         vals = (body.get("date") or dt.date.today().isoformat(), body.get("partner_id") or None,
@@ -3405,7 +3410,7 @@ def po_status(request: Request, mode: str = "m", date: str = "", q: str = "", li
                 for x in rc.get("items") or []:
                     i = x.get("i")
                     ok = isinstance(i, int) and 0 <= i < len(its)
-                    xp = float(x.get("price") or 0) or (float(its[i].get("price") or 0) if ok else 0)
+                    xp = 0.0 if x.get("free") else float(x.get("price") or 0) or (float(its[i].get("price") or 0) if ok else 0)
                     pa += float(x.get("qty") or 0) * xp
                     if ok:
                         pi[i] = pi.get(i, 0.0) + float(x.get("qty") or 0) * xp
@@ -3427,7 +3432,7 @@ def po_status(request: Request, mode: str = "m", date: str = "", q: str = "", li
             open_cnt += 0 if done else 1
             total_amt += po["period_amount"]
             order_total += po["total"]
-            npr = sum(1 for it in po["items"] if not (it.get("price") or 0) > 0)
+            npr = sum(1 for it in po["items"] if not (it.get("price") or 0) > 0 and not it.get("free"))
             unpriced += npr
             bp = by_part.setdefault(po["partner"], {"partner": po["partner"], "cnt": 0, "recv": 0, "items": 0,
                                                     "amount": 0.0, "total": 0, "unpriced": 0})
@@ -3490,8 +3495,14 @@ def po_receive(request: Request, po_id: int, body: dict):
             if i is None or not (0 <= int(i) < len(items)):
                 continue
             i = int(i)
-            pr = float(str(x.get("price") or 0).replace(",", "") or 0) or float(items[i].get("price") or 0)
-            recvs.append({"i": i, "qty": q, "price": pr, "expiry": (x.get("expiry") or "").strip() or expiry})
+            xp = x.get("price")
+            if xp not in (None, ""):          # 입고 단가를 직접 적음 — 0이면 무상
+                pr = float(str(xp).replace(",", "") or 0)
+            else:
+                pr = float(items[i].get("price") or 0)
+            free = pr <= 0 and (xp not in (None, "") or bool(items[i].get("free")))
+            recvs.append({"i": i, "qty": q, "price": max(pr, 0.0), "free": free,
+                          "expiry": (x.get("expiry") or "").strip() or expiry})
         if not recvs:
             raise HTTPException(400, "입고 수량을 1개 이상 입력해주세요")
         pa = con.execute("SELECT name FROM partner WHERE id=?", (po["partner_id"],)).fetchone() \
@@ -3500,10 +3511,10 @@ def po_receive(request: Request, po_id: int, body: dict):
         note = f"발주 #{po_id}" + (f" · {pname}" if pname else "")
         con.execute("INSERT OR IGNORE INTO day_record(date) VALUES(?)", (rdate,))
         in_ids = []
-        for r in recvs:
+        for r in recvs:   # 무상 입고는 note에 '· 무상' — 매입 집계가 기준 단가로 채우거나 '단가 미입력'으로 세지 않게
             cur = con.execute("""INSERT INTO material_in(date, material_id, qty, made_date, expiry, note, partner, price)
-                VALUES(?,?,?,?,?,?,?,?)""", (rdate, items[r["i"]]["material_id"], r["qty"], made, r["expiry"], note,
-                                            pname, r["price"]))
+                VALUES(?,?,?,?,?,?,?,?)""", (rdate, items[r["i"]]["material_id"], r["qty"], made, r["expiry"],
+                                            note + (" · 무상" if r["free"] else ""), pname, r["price"]))
             in_ids.append(cur.lastrowid)
         for mid in {items[r["i"]]["material_id"] for r in recvs}:
             _recalc_mat_day(con, mid, rdate)
@@ -3513,7 +3524,8 @@ def po_receive(request: Request, po_id: int, body: dict):
         now = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         user = request.state.user.get("username", "")
         receipts.append({"no": no, "date": rdate, "at": now, "by": user, "in_ids": in_ids,
-                         "items": [{"i": r["i"], "qty": r["qty"], "price": r["price"], "expiry": r["expiry"]} for r in recvs]})
+                         "items": [{"i": r["i"], "qty": r["qty"], "price": r["price"], "expiry": r["expiry"],
+                                    **({"free": True} if r["free"] else {})} for r in recvs]})
         tot = {}
         for rc in receipts:
             for x in rc["items"]:
@@ -4620,7 +4632,7 @@ def purchasereport(request: Request, frm: str = "", to: str = ""):
         frm = frm or today.replace(month=1, day=1).isoformat()
         to = to or today.isoformat()
         prm = (frm, to)
-        expr = "mi.qty * COALESCE(NULLIF(mi.price,0), m.unit_price)"   # 입고 단가(없으면 기준 단가)
+        expr = "mi.qty * CASE WHEN COALESCE(mi.note,'') LIKE '%· 무상%' THEN 0 ELSE COALESCE(NULLIF(mi.price,0), m.unit_price) END"   # 입고 단가(없으면 기준 단가, 무상 입고는 0)
         by_partner = rows(con.execute(f"""
             SELECT COALESCE(NULLIF(mi.partner,''),'거래처 미지정') name, SUM(mi.qty) qty, SUM({expr}) amount
             FROM material_in mi JOIN material m ON m.id=mi.material_id
@@ -4646,9 +4658,9 @@ def purchasereport(request: Request, frm: str = "", to: str = ""):
         detail = rows(con.execute(f"""
             SELECT mi.id, mi.date, m.id material_id, COALESCE(m.code,'') code, m.name, COALESCE(m.spec,'') spec, m.unit,
                    COALESCE(mi.expiry,'') expiry, mi.qty,
-                   COALESCE(NULLIF(mi.price,0), m.unit_price) price, {expr} amount,
+                   CASE WHEN COALESCE(mi.note,'') LIKE '%· 무상%' THEN 0 ELSE COALESCE(NULLIF(mi.price,0), m.unit_price) END price, {expr} amount,
                    COALESCE(NULLIF(mi.partner,''),'거래처 미지정') partner, COALESCE(mi.note,'') note,
-                   CASE WHEN mi.price>0 THEN 1 ELSE 0 END has_price, {tf} taxfree
+                   CASE WHEN mi.price>0 OR COALESCE(mi.note,'') LIKE '%· 무상%' THEN 1 ELSE 0 END has_price, {tf} taxfree
             FROM material_in mi JOIN material m ON m.id=mi.material_id
             WHERE mi.date BETWEEN ? AND ? AND mi.qty>0 AND COALESCE(mi.note,'')!='[반제품생산]'
             ORDER BY mi.date, mi.id""", prm))
@@ -4775,7 +4787,8 @@ def pnl(request: Request, frm: str = "", to: str = ""):
             SELECT substr(s.date,1,7) m, SUM({_SALES_EXPR}) v FROM shipment s JOIN product p ON p.id=s.product_id
             WHERE s.date BETWEEN ? AND ? AND s.qty>0 GROUP BY m""", prm)}
         buy_m = {r["m"]: float(r["v"] or 0) for r in con.execute(f"""
-            SELECT substr(mi.date,1,7) m, SUM(mi.qty * COALESCE(NULLIF(mi.price,0), mat.unit_price)) v
+            SELECT substr(mi.date,1,7) m, SUM(mi.qty * CASE WHEN COALESCE(mi.note,'') LIKE '%· 무상%' THEN 0
+                                                       ELSE COALESCE(NULLIF(mi.price,0), mat.unit_price) END) v
             FROM material_in mi JOIN material mat ON mat.id=mi.material_id
             WHERE mi.date BETWEEN ? AND ? AND mi.qty>0 GROUP BY m""", prm)} if see_buy else {}
         labor_m = {r["m"]: float(r["v"] or 0) for r in con.execute(f"""
@@ -5593,7 +5606,8 @@ def month_report(request: Request, ym: str = ""):
         #  발주 입고인데 단가가 없는 행은 집계 제외하고 건수만 안내
         po_pa = {}
         unpriced = con.execute("""SELECT COUNT(*) c FROM material_in
-            WHERE COALESCE(price,0)<=0 AND note LIKE '발주 #%' AND date BETWEEN ? AND ?""", (a, b)).fetchone()["c"]
+            WHERE COALESCE(price,0)<=0 AND note LIKE '발주 #%' AND note NOT LIKE '%· 무상%'
+              AND date BETWEEN ? AND ?""", (a, b)).fetchone()["c"]
         for r in con.execute("""SELECT COALESCE(NULLIF(partner,''),'미지정') pname, SUM(qty*price) amt
                 FROM material_in WHERE price>0 AND date BETWEEN ? AND ?
                 GROUP BY COALESCE(NULLIF(partner,''),'미지정')""", (a, b)):
