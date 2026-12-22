@@ -9196,9 +9196,8 @@ function buildFinLedgerDoc(d) {
     return `<div style="white-space:nowrap;"><b>${exp}</b>(<span style="color:#777;">${made}</span>) · ${NFv(l.qty)}${pk}</div>`;
   }).join("") || '<span style="color:#aaa;">—</span>';
   const body = rows.map(r => {
-    const nameCell = r.partner
-      ? `<td style="${TD} text-align:left; white-space:normal;">${CB}${esc(r.name)}</td>`
-      : `<td style="${TD} text-align:left; font-weight:600; white-space:normal;">${CB}${esc(r.name)}</td>`;
+    // 거래처 분리 행('거래처명 제품명')도 일반 제품과 같은 굵기로 통일
+    const nameCell = `<td style="${TD} text-align:left; font-weight:600; white-space:normal;">${CB}${esc(r.name)}</td>`;
     return `<tr>
       ${nameCell}
       ${hasSpec ? `<td style="${TD} text-align:center; color:#555;" ${ED}>${esc(r.spec)}</td>` : ""}
