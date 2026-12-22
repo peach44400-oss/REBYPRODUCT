@@ -6642,10 +6642,10 @@ function renderBomHist() {
     </div>
     ${v.note ? `<div style="font-size:12.5px; margin-bottom:8px;">📝 ${esc(v.note)}</div>` : ""}
     <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:flex-start;">
-      <div class="tbl-wrap" style="flex:1 1 420px; min-width:0;"><table style="font-size:12.5px;">
+      <div style="flex:1 1 auto; min-width:max-content;"><table style="font-size:12.5px;">
         <thead><tr><th style="width:34px">NO.</th><th>원료명</th><th class="r">1배 투입량 (g)</th><th class="r">배합비 (%)</th><th>직전 대비</th></tr></thead>
         <tbody>${html || '<tr><td colspan="5" class="auto">배합이 없습니다 (삭제된 상태)</td></tr>'}</tbody></table></div>
-      <div style="flex:1 1 260px; min-width:0;">
+      <div style="flex:1 1 280px; min-width:260px;">
         <div style="font-weight:700; font-size:12.5px; margin-bottom:4px;">제조 공정 ${procChanged ? '<span class="bh-chg" style="font-size:11.5px;">· 직전 버전과 다름</span>' : ""}</div>
         <div style="white-space:pre-wrap; font-size:12.5px; line-height:1.6; border:1px solid var(--line); border-radius:8px; padding:8px 10px; min-height:60px;">${v.process ? esc(v.process) : '<span class="auto">입력된 제조 공정이 없습니다</span>'}</div>
         ${procChanged && prev.process ? `<details style="margin-top:6px; font-size:12px;"><summary class="auto" style="cursor:pointer;">v${prev.ver} 제조 공정 보기</summary>
